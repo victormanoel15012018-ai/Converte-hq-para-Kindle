@@ -97,13 +97,17 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                         val parent = DocumentsContract.buildDocumentUriUsingTree(
                             treeUri, DocumentsContract.getTreeDocumentId(treeUri)
                         )
-                        files.forEach { file ->
+                        val baseName = selectedName.substringBeforeLast('.', selectedName)
+                            .replace(Regex("[\\\\/:*?\\"<>|]"), "_")
+                        files.forEachIndexed { index, file ->
+                            val partLabel = if (files.size > 1) " - Parte ${index + 1} de ${files.size}" else ""
+                            val outputName = "$baseName$partLabel.epub"
                             val destination = DocumentsContract.createDocument(
-                                resolver, parent, "application/epub+zip", file.name
-                            ) ?: error("Não foi possível criar ${file.name}.")
+                                resolver, parent, "application/epub+zip", outputName
+                            ) ?: error("Não foi possível criar $outputName.")
                             resolver.openOutputStream(destination)?.use { output ->
                                 FileInputStream(file).use { input -> input.copyTo(output) }
-                            } ?: error("Não foi possível gravar ${file.name}.")
+                            } ?: error("Não foi possível gravar $outputName.")
                         }
                     }
                     status = "${files.size} arquivo(s) EPUB exportado(s) com sucesso."
