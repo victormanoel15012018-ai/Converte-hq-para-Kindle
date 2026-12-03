@@ -75,7 +75,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
         mutableStateOf(preferences.getString("conversion_history", "").orEmpty()
             .split("\n").filter { it.isNotBlank() }.take(10))
     }
-    var maxPartSizeMb by remember { mutableIntStateOf(preferences.getInt("max_part_size_mb", 180)) }
+    var maxPartSizeMb by remember { mutableIntStateOf(preferences.getInt("max_part_size_mb", 190)) }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf("Nenhum arquivo selecionado") }
     var status by remember { mutableStateOf("Selecione uma HQ em formato CBZ, CBR ou PDF para começar.") }
@@ -150,8 +150,34 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            Text("HQ PARA KINDLE", color = Accent, fontSize = 13.sp)
-            Text("Converta suas HQs.", color = Color.White, fontSize = 29.sp)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = Panel,
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("HQ PARA KINDLE", color = Accent, fontSize = 12.sp)
+                        Text("Converta suas HQs.", color = Color.White, fontSize = 27.sp)
+                        Text("LEITURA EM QUADROS  •  EPUB", color = Color(0xFFFFC247), fontSize = 10.sp)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Surface(Modifier.height(24.dp).weight(1f), color = Color(0xFFECECF2), shape = RoundedCornerShape(3.dp)) {}
+                            Surface(Modifier.height(24.dp).weight(1f), color = Accent, shape = RoundedCornerShape(3.dp)) {}
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Surface(Modifier.height(24.dp).weight(1f), color = Color(0xFFFFC247), shape = RoundedCornerShape(3.dp)) {}
+                            Surface(Modifier.height(24.dp).weight(1f), color = Color(0xFF555560), shape = RoundedCornerShape(3.dp)) {}
+                        }
+                    }
+                }
+            }
             Text(
                 "Transforme arquivos CBZ, CBR e PDF em EPUB de layout fixo para leitura.",
                 color = Muted,
@@ -220,7 +246,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                     Text("TAMANHO MÁXIMO POR PARTE", color = Muted, fontSize = 11.sp)
                     Text("Ajuste o limite aproximado de cada EPUB.", color = Color.White, fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(120, 180, 240).forEach { size ->
+                        listOf(120, 180, 190, 240).forEach { size ->
                             Button(
                                 onClick = {
                                     maxPartSizeMb = size
