@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
+                cleanupTemporaryFiles(cacheDir)
                 ConverterScreen(contentResolver, cacheDir)
             }
         }
@@ -77,6 +78,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             } else {
                 "Nesta versão inicial, a conversão está habilitada para arquivos CBZ."
             }
+            pendingEpub?.delete()
             pendingEpub = null
         }
     }
@@ -293,12 +295,56 @@ private fun convertCbzToEpub(input: InputStream, originalName: String, tempDir: 
                 addText("OEBPS/content.opf", opf)
             }
         }
+        validateEpubArchive(output, prepared)
         return output
     } catch (e: Exception) {
         output.delete()
         throw e
     } finally {
         source.delete()
+    }
+}
+
+private fun validateEpubArchive(file: File, pages: List<ComicPage>) {
+    require(file.isFile && file.length() > 0L) { "O EPUB gerado está vazio." }
+    ZipFile(file).use { epub ->
+        val entries = epub.entries().asSequence().associateBy { it.name }
+        require(entries.containsKey("mimetype")) { "EPUB sem arquivo mimetype." }
+        require(entries.containsKey("META-INF/container.xml")) { "EPUB sem container.xml." }
+        require(entries.containsKey("OEBPS/content.opf")) { "EPUB sem manifesto OPF." }
+        require(entries.containsKey("OEBPS/nav.xhtml")) { "EPUB sem navegação." }
+
+        val mime = epub.getInputStream(entries.getValue("mimetype")).bufferedReader().use { it.readText() }
+        require(mime == "application/epub+zip") { "Tipo MIME interno inválido." }
+
+        val opf = epub.getInputStream(entries.getValue("OEBPS/content.opf")).bufferedReader().use { it.readText() }
+        require(opf.contains("rendition:layout") && opf.contains("pre-paginated")) {
+            "O pacote não declara layout fixo."
+        }
+
+        pages.forEachIndexed { index, page ->
+            val n = index + 1
+            require(entries.containsKey("OEBPS/${page.imagePath}")) {
+                "Imagem ausente na página $n."
+            }
+            require(entries.containsKey("OEBPS/page$n.xhtml")) {
+                "Documento XHTML ausente na página $n."
+            }
+            require(opf.contains("id=\"xhtml$n\"")) {
+                "Página $n ausente do manifesto EPUB."
+            }
+        }
+    }
+}
+
+private fun cleanupTemporaryFiles(directory: File) {
+    val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+    directory.listFiles()?.forEach { file ->
+        if ((file.name.startsWith("hq-source-") || file.name.startsWith("hq-converted-")) &&
+            file.lastModified() < cutoff
+        ) {
+            file.delete()
+        }
     }
 }
 
