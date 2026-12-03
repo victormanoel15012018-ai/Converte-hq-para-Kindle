@@ -256,9 +256,9 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (maxPartSizeMb == size) AccentDeep else Color(0xFF29415D)
                                 ),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(11.dp)
-            ) { Text("${size} MB") }
+                            ) { Text("${size} MB") }
                         }
                     }
                 }
