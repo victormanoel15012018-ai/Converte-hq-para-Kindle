@@ -52,10 +52,13 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
-private val Ink = Color(0xFF101014)
-private val Panel = Color(0xFF1B1B22)
-private val Accent = Color(0xFFE53945)
-private val Muted = Color(0xFFAAAAB5)
+private val Ink = Color(0xFF071426)
+private val Panel = Color(0xFF10233D)
+private val PanelDeep = Color(0xFF0B1B30)
+private val Accent = Color(0xFF4C9DFF)
+private val AccentDeep = Color(0xFF2675D8)
+private val Gold = Color(0xFFFFCF70)
+private val Muted = Color(0xFFA9BCD4)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -137,7 +140,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
         }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = Ink) {
+    Surface(modifier = Modifier.fillMaxSize(), color = PanelDeep) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -145,7 +148,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = Panel,
-                shape = RoundedCornerShape(18.dp)
+                shape = RoundedCornerShape(20.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(15.dp),
@@ -155,17 +158,17 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("HQ PARA KINDLE", color = Accent, fontSize = 12.sp)
                         Text("Converta suas HQs.", color = Color.White, fontSize = 27.sp)
-                        Text("LEITURA EM QUADROS  •  EPUB", color = Color(0xFFFFC247), fontSize = 10.sp)
+                        Text("LEITURA EM QUADROS  •  EPUB", color = Gold, fontSize = 10.sp)
                     }
                     Spacer(Modifier.weight(1f))
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Surface(Modifier.height(24.dp).weight(1f), color = Color(0xFFECECF2), shape = RoundedCornerShape(3.dp)) {}
+                            Surface(Modifier.height(24.dp).weight(1f), color = Color(0xFFBFDFFF), shape = RoundedCornerShape(3.dp)) {}
                             Surface(Modifier.height(24.dp).weight(1f), color = Accent, shape = RoundedCornerShape(3.dp)) {}
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Surface(Modifier.height(24.dp).weight(1f), color = Color(0xFFFFC247), shape = RoundedCornerShape(3.dp)) {}
-                            Surface(Modifier.height(24.dp).weight(1f), color = Color(0xFF555560), shape = RoundedCornerShape(3.dp)) {}
+                            Surface(Modifier.height(24.dp).weight(1f), color = Gold, shape = RoundedCornerShape(3.dp)) {}
+                            Surface(Modifier.height(24.dp).weight(1f), color = Color(0xFF315071), shape = RoundedCornerShape(3.dp)) {}
                         }
                     }
                 }
@@ -179,7 +182,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("ARQUIVOS DE ORIGEM", color = Muted, fontSize = 11.sp)
                     Text(if (selectedComics.isEmpty()) "Nenhum arquivo selecionado" else "${selectedComics.size} HQ(s) selecionada(s)", color = Color.White, fontSize = 16.sp)
-                    Button(onClick = { openFiles.launch(arrayOf("*/*")) }, colors = ButtonDefaults.buttonColors(containerColor = Accent), modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = { openFiles.launch(arrayOf("*/*")) }, colors = ButtonDefaults.buttonColors(containerColor = AccentDeep), shape = RoundedCornerShape(13.dp), modifier = Modifier.fillMaxWidth()) {
                         Text("Selecionar HQs")
                     }
                     selectedComics.forEachIndexed { index, comic ->
@@ -189,7 +192,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                                 value = comic.title,
                                 onValueChange = { value -> selectedComics = selectedComics.toMutableList().also { it[index] = it[index].copy(title = value) } },
                                 modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Título da HQ ${index + 1}") },
-                                colors = TextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedContainerColor = Ink, unfocusedContainerColor = Ink, focusedLabelColor = Color(0xFFFFC247), unfocusedLabelColor = Muted, focusedIndicatorColor = Accent, unfocusedIndicatorColor = Muted)
+                                colors = TextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedContainerColor = PanelDeep, unfocusedContainerColor = PanelDeep, focusedLabelColor = Gold, unfocusedLabelColor = Muted, focusedIndicatorColor = Accent, unfocusedIndicatorColor = Color(0xFF49627F))
                             )
                         }
                     }
@@ -231,7 +234,8 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                     }
                 },
                 enabled = selectedComics.isNotEmpty() && !busy && selectedComics.all { isSupportedComic(it.originalName) && it.title.isNotBlank() },
-                colors = ButtonDefaults.buttonColors(containerColor = Accent, disabledContainerColor = Color(0xFF494950)),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentDeep, disabledContainerColor = Color(0xFF35465D)),
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
             ) { Text(if (busy) "Processando..." else "Converter HQ(s) para EPUB") }
                         Surface(
@@ -250,10 +254,11 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                                     preferences.edit().putInt("max_part_size_mb", size).apply()
                                 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (maxPartSizeMb == size) Accent else Color(0xFF393940)
+                                    containerColor = if (maxPartSizeMb == size) AccentDeep else Color(0xFF29415D)
                                 ),
                                 modifier = Modifier.weight(1f)
-                            ) { Text("${size} MB") }
+                                shape = RoundedCornerShape(11.dp)
+            ) { Text("${size} MB") }
                         }
                     }
                 }
