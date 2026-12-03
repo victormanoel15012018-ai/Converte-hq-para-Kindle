@@ -104,46 +104,36 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
     val saveFolder = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { treeUri ->
-        val files = pendingEpubs
-        if (treeUri != null && files.isNotEmpty()) {
+        val exports = pendingEpubs
+        if (treeUri != null && exports.isNotEmpty()) {
             scope.launch {
                 busy = true
-                status = "Salvando ${files.size} arquivo(s) EPUB..."
+                status = "Salvando ${exports.size} arquivo(s) EPUB..."
                 try {
                     withContext(Dispatchers.IO) {
-                        val parent = DocumentsContract.buildDocumentUriUsingTree(
-                            treeUri, DocumentsContract.getTreeDocumentId(treeUri)
-                        )
-                        val baseName = selectedName.substringBeforeLast('.', selectedName)
-                            .replace(Regex("""[\\/:*?"<>|]"""), "_")
-                        files.forEachIndexed { index, file ->
-                            val partLabel = if (files.size > 1) " - Parte ${index + 1} de ${files.size}" else ""
-                            val outputName = "$baseName$partLabel.epub"
-                            val destination = DocumentsContract.createDocument(
-                                resolver, parent, "application/epub+zip", outputName
-                            ) ?: error("Não foi possível criar $outputName.")
-                            resolver.openOutputStream(destination)?.use { output ->
-                                FileInputStream(file).use { input -> input.copyTo(output) }
-                            } ?: error("Não foi possível gravar $outputName.")
+                        val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+                        exports.forEach { item ->
+                            val safeTitle = item.title.trim().ifBlank { "HQ convertida" }.replace(Regex("""[\\/:*?"<>|]"""), "_")
+                            val suffix = if (item.totalParts > 1) " - Parte ${item.partNumber} de ${item.totalParts}" else ""
+                            val outputName = "$safeTitle$suffix.epub"
+                            val destination = DocumentsContract.createDocument(resolver, parent, "application/epub+zip", outputName)
+                                ?: error("Não foi possível criar $outputName.")
+                            resolver.openOutputStream(destination)?.use { output -> FileInputStream(item.file).use { it.copyTo(output) } }
+                                ?: error("Não foi possível gravar $outputName.")
                         }
                     }
-                    status = "${files.size} arquivo(s) EPUB exportado(s) com sucesso."
-                    val record = "$selectedName • ${files.size} EPUB(s)"
+                    status = "${exports.size} arquivo(s) EPUB exportado(s) com sucesso."
+                    val record = "${selectedComics.size} HQ(s) • ${exports.size} EPUB(s)"
                     history = (listOf(record) + history).take(10)
                     preferences.edit().putString("conversion_history", history.joinToString("\n")).apply()
-                } catch (e: Exception) {
-                    status = "Falha ao salvar: ${e.message ?: "erro desconhecido"}"
-                } finally {
-                    busy = false
-                    files.forEach { it.delete() }
-                    pendingEpubs = emptyList()
-                }
+                } catch (e: Exception) { status = "Falha ao salvar: ${e.message ?: "erro desconhecido"}" }
+                finally { busy = false; exports.forEach { it.file.delete() }; pendingEpubs = emptyList() }
             }
         } else {
-            files.forEach { it.delete() }
+            exports.forEach { it.file.delete() }
             pendingEpubs = emptyList()
             busy = false
-            status = "Exportação cancelada. O arquivo original continua selecionado."
+            status = "Exportação cancelada. Os arquivos originais continuam selecionados."
         }
     }
 
