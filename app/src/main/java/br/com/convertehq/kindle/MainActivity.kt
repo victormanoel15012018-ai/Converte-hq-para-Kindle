@@ -102,6 +102,8 @@ private fun ConverterScreen(resolver: ContentResolver) {
             }
         } else {
             pendingEpub = null
+            busy = false
+            status = "Exportação cancelada. O arquivo original continua selecionado."
         }
     }
 
