@@ -75,7 +75,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
         mutableStateOf(preferences.getString("conversion_history", "").orEmpty()
             .split("\n").filter { it.isNotBlank() }.take(10))
     }
-    var maxPartSizeMb by remember { mutableIntStateOf(preferences.getInt("max_part_size_mb", 190)) }
+    var maxPartSizeMb by remember { mutableIntStateOf(preferences.getInt("max_part_size_mb", 190).let { if (it == 180) 190 else it }) }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf("Nenhum arquivo selecionado") }
     var status by remember { mutableStateOf("Selecione uma HQ em formato CBZ, CBR ou PDF para começar.") }
@@ -246,7 +246,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                     Text("TAMANHO MÁXIMO POR PARTE", color = Muted, fontSize = 11.sp)
                     Text("Ajuste o limite aproximado de cada EPUB.", color = Color.White, fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(120, 180, 190, 240).forEach { size ->
+                        listOf(120, 190, 240).forEach { size ->
                             Button(
                                 onClick = {
                                     maxPartSizeMb = size
