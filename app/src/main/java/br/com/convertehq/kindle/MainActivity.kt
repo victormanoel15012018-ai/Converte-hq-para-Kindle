@@ -1,6 +1,7 @@
 package br.com.convertehq.kindle
 
 import android.content.ContentResolver
+import android.provider.DocumentsContract
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -64,7 +65,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
     var selectedName by remember { mutableStateOf("Nenhum arquivo selecionado") }
     var status by remember { mutableStateOf("Selecione uma HQ em formato CBZ para começar.") }
     var busy by remember { mutableStateOf(false) }
-    var pendingEpub by remember { mutableStateOf<File?>(null) }
+    var pendingEpubs by remember { mutableStateOf<List<File>>(emptyList()) }
     val scope = rememberCoroutineScope()
 
     val openFile = rememberLauncherForActivityResult(
@@ -78,37 +79,45 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             } else {
                 "Nesta versão inicial, a conversão está habilitada para arquivos CBZ."
             }
-            pendingEpub?.delete()
-            pendingEpub = null
+            pendingEpubs.forEach { it.delete() }
+            pendingEpubs = emptyList()
         }
     }
 
-    val saveFile = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/epub+zip")
-    ) { destination ->
-        val epubFile = pendingEpub
-        if (destination != null && epubFile != null) {
+    val saveFolder = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        val files = pendingEpubs
+        if (treeUri != null && files.isNotEmpty()) {
             scope.launch {
                 busy = true
-                status = "Salvando EPUB..."
+                status = "Salvando ${files.size} arquivo(s) EPUB..."
                 try {
                     withContext(Dispatchers.IO) {
-                        resolver.openOutputStream(destination)?.use { output ->
-                                FileInputStream(epubFile).use { input -> input.copyTo(output) }
-                            } ?: error("Não foi possível abrir o destino.")
+                        val parent = DocumentsContract.buildDocumentUriUsingTree(
+                            treeUri, DocumentsContract.getTreeDocumentId(treeUri)
+                        )
+                        files.forEach { file ->
+                            val destination = DocumentsContract.createDocument(
+                                resolver, parent, "application/epub+zip", file.name
+                            ) ?: error("Não foi possível criar ${file.name}.")
+                            resolver.openOutputStream(destination)?.use { output ->
+                                FileInputStream(file).use { input -> input.copyTo(output) }
+                            } ?: error("Não foi possível gravar ${file.name}.")
+                        }
                     }
-                    status = "EPUB exportado com sucesso."
+                    status = "${files.size} arquivo(s) EPUB exportado(s) com sucesso."
                 } catch (e: Exception) {
                     status = "Falha ao salvar: ${e.message ?: "erro desconhecido"}"
                 } finally {
                     busy = false
-                    pendingEpub = null
-                    epubFile.delete()
+                    files.forEach { it.delete() }
+                    pendingEpubs = emptyList()
                 }
             }
         } else {
-            pendingEpub?.delete()
-            pendingEpub = null
+            files.forEach { it.delete() }
+            pendingEpubs = emptyList()
             busy = false
             status = "Exportação cancelada. O arquivo original continua selecionado."
         }
@@ -150,16 +159,16 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                         busy = true
                         status = "Lendo páginas e montando EPUB..."
                         try {
-                            val result = withContext(Dispatchers.IO) {
+                            val results = withContext(Dispatchers.IO) {
                                 if (!selectedName.lowercase(Locale.ROOT).endsWith(".cbz")) {
                                     error("Formato não suportado nesta versão.")
                                 }
                                 val input = resolver.openInputStream(uri)
                                     ?: error("Não foi possível abrir o arquivo.")
-                                input.use { convertCbzToEpub(it, selectedName, cacheDirectory) }
+                                input.use { convertCbzToEpubParts(it, selectedName, cacheDirectory) }
                             }
-                            pendingEpub = result
-                            saveFile.launch(selectedName.substringBeforeLast('.', selectedName) + ".epub")
+                            pendingEpubs = results
+                            saveFolder.launch(null)
                         } catch (e: Exception) {
                             status = "Não foi possível converter: ${e.message ?: "erro desconhecido"}"
                             busy = false
@@ -206,9 +215,14 @@ private data class ComicPage(
     val imagePath: String
 )
 
-private fun convertCbzToEpub(input: InputStream, originalName: String, tempDir: File): File {
+private fun convertCbzToEpubParts(
+    input: InputStream,
+    originalName: String,
+    tempDir: File,
+    maxPartBytes: Long = 180L * 1024L * 1024L
+): List<File> {
     val source = File.createTempFile("hq-source-", ".cbz", tempDir)
-    val output = File.createTempFile("hq-converted-", ".epub", tempDir)
+    val outputs = mutableListOf<File>()
     try {
         FileOutputStream(source).use { target -> input.copyTo(target) }
         ZipFile(source).use { archive ->
@@ -228,60 +242,98 @@ private fun convertCbzToEpub(input: InputStream, originalName: String, tempDir: 
                 .sortedWith(compareByNatural { it.entryName })
                 .toList()
             require(pages.isNotEmpty()) { "O CBZ não contém imagens reconhecidas." }
-            val title = originalName.substringBeforeLast('.', originalName)
-            val prepared = pages.mapIndexed { index, page ->
-                val ext = page.entryName.substringAfterLast('.', "jpg").lowercase(Locale.ROOT)
-                page.copy(imagePath = "images/page${index + 1}.$ext")
-            }
 
-            ZipOutputStream(FileOutputStream(output)).use { epub ->
-                fun addText(path: String, value: String, stored: Boolean = false) {
-                    val bytes = value.toByteArray(Charsets.UTF_8)
-                    val entry = ZipEntry(path)
-                    if (stored) {
-                        entry.method = ZipEntry.STORED
-                        entry.size = bytes.size.toLong()
-                        entry.crc = java.util.zip.CRC32().apply { update(bytes) }.value
-                    }
-                    epub.putNextEntry(entry)
-                    epub.write(bytes)
-                    epub.closeEntry()
+            val groups = mutableListOf<MutableList<ComicPage>>()
+            var current = mutableListOf<ComicPage>()
+            var currentBytes = 0L
+            pages.forEach { page ->
+                val size = archive.getEntry(page.entryName)?.size?.coerceAtLeast(0L) ?: 0L
+                if (current.isNotEmpty() && currentBytes + size > maxPartBytes) {
+                    groups.add(current)
+                    current = mutableListOf()
+                    currentBytes = 0L
                 }
-                addText("mimetype", "application/epub+zip", true)
-                addText("META-INF/container.xml", """<?xml version="1.0" encoding="UTF-8"?>
+                current.add(page)
+                currentBytes += size
+            }
+            if (current.isNotEmpty()) groups.add(current)
+
+            val baseTitle = originalName.substringBeforeLast('.', originalName)
+            groups.forEachIndexed { groupIndex, group ->
+                val partNumber = groupIndex + 1
+                val partTitle = if (groups.size == 1) baseTitle
+                    else "$baseTitle - Parte $partNumber de ${groups.size}"
+                val prepared = group.mapIndexed { index, page ->
+                    val ext = page.entryName.substringAfterLast('.', "jpg").lowercase(Locale.ROOT)
+                    page.copy(imagePath = "images/page${index + 1}.$ext")
+                }
+                val output = File.createTempFile("hq-converted-", ".epub", tempDir)
+                outputs.add(output)
+                writeEpubPart(archive, prepared, partTitle, output)
+                validateEpubArchive(output, prepared)
+            }
+        }
+        return outputs
+    } catch (e: Exception) {
+        outputs.forEach { it.delete() }
+        throw e
+    } finally {
+        source.delete()
+    }
+}
+
+private fun writeEpubPart(
+    archive: ZipFile,
+    prepared: List<ComicPage>,
+    title: String,
+    output: File
+) {
+    ZipOutputStream(FileOutputStream(output)).use { epub ->
+        fun addText(path: String, value: String, stored: Boolean = false) {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            val entry = ZipEntry(path)
+            if (stored) {
+                entry.method = ZipEntry.STORED
+                entry.size = bytes.size.toLong()
+                entry.crc = java.util.zip.CRC32().apply { update(bytes) }.value
+            }
+            epub.putNextEntry(entry)
+            epub.write(bytes)
+            epub.closeEntry()
+        }
+        addText("mimetype", "application/epub+zip", true)
+        addText("META-INF/container.xml", """<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
 </container>""")
-
-                prepared.forEach { page ->
-                    val zipEntry = archive.getEntry(page.entryName)
-                        ?: error("Página não encontrada no arquivo: ${page.entryName}")
-                    epub.putNextEntry(ZipEntry("OEBPS/${page.imagePath}"))
-                    archive.getInputStream(zipEntry).use { it.copyTo(epub) }
-                    epub.closeEntry()
-                }
-
-                val manifest = StringBuilder()
-                val spine = StringBuilder()
-                val nav = StringBuilder()
-                prepared.forEachIndexed { index, page ->
-                    val n = index + 1
-                    val coverProperty = if (index == 0) " properties=\"cover-image\"" else ""
-                    manifest.append("""<item id="image$n" href="${page.imagePath}" media-type="${page.mediaType}"$coverProperty/>""")
-                    manifest.append("""<item id="xhtml$n" href="page$n.xhtml" media-type="application/xhtml+xml"/>""")
-                    spine.append("""<itemref idref="xhtml$n"/>""")
-                    nav.append("""<li><a href="page$n.xhtml">Página $n</a></li>""")
-                    addText("OEBPS/page$n.xhtml", """<?xml version="1.0" encoding="UTF-8"?>
+        prepared.forEach { page ->
+            val zipEntry = archive.getEntry(page.entryName)
+                ?: error("Página não encontrada no arquivo: ${page.entryName}")
+            epub.putNextEntry(ZipEntry("OEBPS/${page.imagePath}"))
+            archive.getInputStream(zipEntry).use { it.copyTo(epub) }
+            epub.closeEntry()
+        }
+        val manifest = StringBuilder()
+        val spine = StringBuilder()
+        val nav = StringBuilder()
+        prepared.forEachIndexed { index, page ->
+            val n = index + 1
+            val coverProperty = if (index == 0) " properties=\"cover-image\"" else ""
+            manifest.append("""<item id="image$n" href="${page.imagePath}" media-type="${page.mediaType}"$coverProperty/>""")
+            manifest.append("""<item id="xhtml$n" href="page$n.xhtml" media-type="application/xhtml+xml"/>""")
+            spine.append("""<itemref idref="xhtml$n"/>""")
+            nav.append("""<li><a href="page$n.xhtml">Página $n</a></li>""")
+            addText("OEBPS/page$n.xhtml", """<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head><title>${xmlEscape(title)} - Página $n</title>
 <meta name="viewport" content="width=1200,height=1800"/>
 <style>html,body{margin:0;padding:0;width:100%;height:100%;background:#fff}img{display:block;width:100%;height:100%;object-fit:contain}</style>
 </head><body><img src="${page.imagePath}" alt="Página $n"/></body></html>""")
-                }
-                addText("OEBPS/nav.xhtml", """<?xml version="1.0" encoding="UTF-8"?>
+        }
+        addText("OEBPS/nav.xhtml", """<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
 <head><title>Sumário</title></head><body><nav epub:type="toc" id="toc"><h1>Sumário</h1><ol>$nav</ol></nav></body></html>""")
-                val opf = """<?xml version="1.0" encoding="UTF-8"?>
+        val opf = """<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid" xml:lang="pt-BR" prefix="rendition: http://www.idpf.org/vocab/rendition/#">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
 <dc:identifier id="bookid">urn:uuid:${java.util.UUID.randomUUID()}</dc:identifier>
@@ -292,16 +344,7 @@ private fun convertCbzToEpub(input: InputStream, originalName: String, tempDir: 
 <manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>$manifest</manifest>
 <spine page-progression-direction="ltr">$spine</spine>
 </package>"""
-                addText("OEBPS/content.opf", opf)
-            }
-            validateEpubArchive(output, prepared)
-        }
-        return output
-    } catch (e: Exception) {
-        output.delete()
-        throw e
-    } finally {
-        source.delete()
+        addText("OEBPS/content.opf", opf)
     }
 }
 
