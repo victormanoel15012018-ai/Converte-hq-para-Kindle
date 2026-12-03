@@ -52,13 +52,16 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
-private val Ink = Color(0xFF071426)
-private val Panel = Color(0xFF10233D)
-private val PanelDeep = Color(0xFF0B1B30)
-private val Accent = Color(0xFF4C9DFF)
-private val AccentDeep = Color(0xFF2675D8)
-private val Gold = Color(0xFFFFCF70)
-private val Muted = Color(0xFFA9BCD4)
+private val Paper = Color(0xFFF1E3C5)
+private val PaperLight = Color(0xFFFFF7E8)
+private val PaperDark = Color(0xFFE4D0A9)
+private val Ink = Color(0xFF30251D)
+private val InkSoft = Color(0xFF665344)
+private val Wine = Color(0xFF8E302B)
+private val WineDark = Color(0xFF68231F)
+private val Sepia = Color(0xFFB18A55)
+private val Gold = Color(0xFFD2A653)
+private val Muted = Color(0xFF806D59)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -116,7 +119,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                     withContext(Dispatchers.IO) {
                         val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
                         exports.forEach { item ->
-                            val safeTitle = item.title.trim().ifBlank { "HQ convertida" }.replace(Regex("""[\\/:*?"<>|]"""), "_")
+                            val safeTitle = item.title.trim().ifBlank { "HQ convertida" }.replace(Regex("""[\\\\/:*?"<>|]"""), "_")
                             val suffix = if (item.totalParts > 1) " - Parte ${item.partNumber} de ${item.totalParts}" else ""
                             val outputName = "$safeTitle$suffix.epub"
                             val destination = DocumentsContract.createDocument(resolver, parent, "application/epub+zip", outputName)
@@ -140,113 +143,171 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
         }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = PanelDeep) {
+    Surface(modifier = Modifier.fillMaxSize(), color = Paper) {
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(15.dp)
         ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = Panel,
-                shape = RoundedCornerShape(20.dp)
+                color = Ink,
+                shape = RoundedCornerShape(8.dp),
+                shadowElevation = 5.dp
             ) {
-                Row(
-                    modifier = Modifier.padding(15.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("HQ PARA KINDLE", color = Accent, fontSize = 12.sp)
-                        Text("Converta suas HQs.", color = Color.White, fontSize = 27.sp)
-                        Text("LEITURA EM QUADROS  •  EPUB", color = Gold, fontSize = 10.sp)
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("✦  ACERVO DIGITAL  ✦", color = Gold, fontSize = 10.sp, letterSpacing = 2.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text("Nº 001", color = PaperDark, fontSize = 10.sp, letterSpacing = 1.sp)
                     }
-                    Spacer(Modifier.weight(1f))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Surface(Modifier.height(24.dp).weight(1f), color = Color(0xFFBFDFFF), shape = RoundedCornerShape(3.dp)) {}
-                            Surface(Modifier.height(24.dp).weight(1f), color = Accent, shape = RoundedCornerShape(3.dp)) {}
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("HQ PARA", color = PaperLight, fontSize = 17.sp, letterSpacing = 2.sp)
+                            Text("KINDLE", color = Gold, fontSize = 34.sp, letterSpacing = 3.sp)
+                            Text("SUA COLEÇÃO, EM FORMATO DE LEITURA.", color = PaperDark, fontSize = 9.sp, letterSpacing = 1.sp)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Surface(Modifier.height(24.dp).weight(1f), color = Gold, shape = RoundedCornerShape(3.dp)) {}
-                            Surface(Modifier.height(24.dp).weight(1f), color = Color(0xFF315071), shape = RoundedCornerShape(3.dp)) {}
-                        }
-                    }
-                }
-            }
-            Text(
-                "Transforme arquivos CBZ, CBR e PDF em EPUB de layout fixo para leitura.",
-                color = Muted,
-                fontSize = 15.sp
-            )
-            Surface(modifier = Modifier.fillMaxWidth(), color = Panel, shape = RoundedCornerShape(18.dp)) {
-                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("ARQUIVOS DE ORIGEM", color = Muted, fontSize = 11.sp)
-                    Text(if (selectedComics.isEmpty()) "Nenhum arquivo selecionado" else "${selectedComics.size} HQ(s) selecionada(s)", color = Color.White, fontSize = 16.sp)
-                    Button(onClick = { openFiles.launch(arrayOf("*/*")) }, colors = ButtonDefaults.buttonColors(containerColor = AccentDeep), shape = RoundedCornerShape(13.dp), modifier = Modifier.fillMaxWidth()) {
-                        Text("Selecionar HQs")
-                    }
-                    selectedComics.forEachIndexed { index, comic ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(comic.originalName, color = Muted, fontSize = 11.sp)
-                            OutlinedTextField(
-                                value = comic.title,
-                                onValueChange = { value -> selectedComics = selectedComics.toMutableList().also { it[index] = it[index].copy(title = value) } },
-                                modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Título da HQ ${index + 1}") },
-                                colors = TextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedContainerColor = PanelDeep, unfocusedContainerColor = PanelDeep, focusedLabelColor = Gold, unfocusedLabelColor = Muted, focusedIndicatorColor = Accent, unfocusedIndicatorColor = Color(0xFF49627F))
-                            )
-                        }
-                    }
-                }
-            }
-            Button(
-                onClick = {
-                    val comics = selectedComics
-                    scope.launch {
-                        busy = true
-                        val completed = mutableListOf<PendingEpub>()
-                        try {
-                            comics.forEachIndexed { index, comic ->
-                                require(comic.title.isNotBlank()) { "Informe o título de ${comic.originalName}." }
-                                status = "Convertendo HQ ${index + 1} de ${comics.size}: ${comic.title}"
-                                val parts = withContext(Dispatchers.IO) {
-                                    val input = resolver.openInputStream(comic.uri) ?: error("Não foi possível abrir ${comic.originalName}.")
-                                    val ext = comic.originalName.substringAfterLast(".", "").lowercase(Locale.ROOT)
-                                    val titledName = "${comic.title.trim()}.$ext"
-                                    input.use {
-                                        when (ext) {
-                                            "cbz" -> convertCbzToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
-                                            "cbr" -> convertCbrToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
-                                            "pdf" -> convertPdfToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
-                                            else -> error("Formato não suportado: ${comic.originalName}")
-                                        }
-                                    }
-                                }
-                                parts.forEachIndexed { partIndex, file -> completed.add(PendingEpub(file, comic.title.trim(), partIndex + 1, parts.size)) }
+                        Column(
+                            modifier = Modifier.background(PaperLight, RoundedCornerShape(3.dp)).padding(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Surface(Modifier.height(39.dp).weight(1f), color = Wine, shape = RoundedCornerShape(2.dp)) {}
+                                Surface(Modifier.height(39.dp).weight(1f), color = Gold, shape = RoundedCornerShape(2.dp)) {}
                             }
-                            pendingEpubs = completed
-                            status = "Conversão concluída. Escolha a pasta para salvar ${completed.size} EPUB(s)."
-                            saveFolder.launch(null)
-                        } catch (e: Exception) {
-                            completed.forEach { it.file.delete() }
-                            status = "Não foi possível concluir: ${e.message ?: "erro desconhecido"}"
-                            busy = false
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Surface(Modifier.height(39.dp).weight(1f), color = Sepia, shape = RoundedCornerShape(2.dp)) {}
+                                Surface(Modifier.height(39.dp).weight(1f), color = InkSoft, shape = RoundedCornerShape(2.dp)) {}
+                            }
                         }
                     }
-                },
-                enabled = selectedComics.isNotEmpty() && !busy && selectedComics.all { isSupportedComic(it.originalName) && it.title.isNotBlank() },
-                colors = ButtonDefaults.buttonColors(containerColor = AccentDeep, disabledContainerColor = Color(0xFF35465D)),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) { Text(if (busy) "Processando..." else "Converter HQ(s) para EPUB") }
-                        Surface(
+                    Surface(Modifier.fillMaxWidth().height(1.dp), color = Sepia) {}
+                    Text("DA PÁGINA IMPRESSA À LEITURA DIGITAL", color = PaperDark, fontSize = 10.sp, letterSpacing = 1.5.sp)
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("SUA OFICINA DE CONVERSÃO", color = Wine, fontSize = 11.sp, letterSpacing = 1.4.sp)
+                Text("Prepare suas HQs para o Kindle.", color = Ink, fontSize = 21.sp)
+                Text("CBZ  •  CBR  •  PDF     →     EPUB DE LAYOUT FIXO", color = InkSoft, fontSize = 10.sp, letterSpacing = 0.5.sp)
+            }
+
+            Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = Panel,
-                shape = RoundedCornerShape(14.dp)
+                color = PaperLight,
+                shape = RoundedCornerShape(8.dp),
+                shadowElevation = 2.dp
             ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("TAMANHO MÁXIMO POR PARTE", color = Muted, fontSize = 11.sp)
-                    Text("Ajuste o limite aproximado de cada EPUB.", color = Color.White, fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("01", color = Wine, fontSize = 19.sp)
+                        Column(Modifier.padding(start = 9.dp)) {
+                            Text("ESCOLHA SUA EDIÇÃO", color = Ink, fontSize = 14.sp, letterSpacing = 0.7.sp)
+                            Text("ARQUIVOS DE ORIGEM", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Paper,
+                        shape = RoundedCornerShape(5.dp),
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(if (selectedComics.isEmpty()) "▧  Nenhuma HQ adicionada" else "▧  ${selectedComics.size} HQ(s) na seleção", color = Ink, fontSize = 14.sp)
+                            Text("Adicione um ou vários arquivos para conversão em lote.", color = InkSoft, fontSize = 11.sp)
+                        }
+                    }
+                    Button(
+                        onClick = { openFiles.launch(arrayOf("*/*")) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Wine, contentColor = PaperLight),
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("＋  ADICIONAR HQ(S)", letterSpacing = 1.sp) }
+
+                    selectedComics.forEachIndexed { index, comic ->
+                        Surface(Modifier.fillMaxWidth(), color = Paper, shape = RoundedCornerShape(5.dp)) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("EDIÇÃO ${index + 1}  •  ${comic.originalName}", color = InkSoft, fontSize = 10.sp)
+                                OutlinedTextField(
+                                    value = comic.title,
+                                    onValueChange = { value -> selectedComics = selectedComics.toMutableList().also { it[index] = it[index].copy(title = value) } },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                    label = { Text("Título da HQ") },
+                                    colors = TextFieldDefaults.colors(
+                                        focusedTextColor = Ink,
+                                        unfocusedTextColor = Ink,
+                                        focusedContainerColor = PaperLight,
+                                        unfocusedContainerColor = PaperLight,
+                                        focusedLabelColor = Wine,
+                                        unfocusedLabelColor = Muted,
+                                        focusedIndicatorColor = Wine,
+                                        unfocusedIndicatorColor = Sepia,
+                                        cursorColor = Wine
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = PaperDark,
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Text("02  •  PRODUÇÃO", color = Wine, fontSize = 11.sp, letterSpacing = 1.2.sp)
+                    Text("Transforme páginas em leitura.", color = Ink, fontSize = 17.sp)
+                    Text("Cada página vira uma tela individual. Arquivos grandes são divididos entre páginas, sem cortes.", color = InkSoft, fontSize = 12.sp)
+                    Button(
+                        onClick = {
+                            val comics = selectedComics
+                            scope.launch {
+                                busy = true
+                                val completed = mutableListOf<PendingEpub>()
+                                try {
+                                    comics.forEachIndexed { index, comic ->
+                                        require(comic.title.isNotBlank()) { "Informe o título de ${comic.originalName}." }
+                                        status = "Convertendo HQ ${index + 1} de ${comics.size}: ${comic.title}"
+                                        val parts = withContext(Dispatchers.IO) {
+                                            val input = resolver.openInputStream(comic.uri) ?: error("Não foi possível abrir ${comic.originalName}.")
+                                            val ext = comic.originalName.substringAfterLast(".", "").lowercase(Locale.ROOT)
+                                            val titledName = "${comic.title.trim()}.$ext"
+                                            input.use {
+                                                when (ext) {
+                                                    "cbz" -> convertCbzToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
+                                                    "cbr" -> convertCbrToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
+                                                    "pdf" -> convertPdfToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
+                                                    else -> error("Formato não suportado: ${comic.originalName}")
+                                                }
+                                            }
+                                        }
+                                        parts.forEachIndexed { partIndex, file -> completed.add(PendingEpub(file, comic.title.trim(), partIndex + 1, parts.size)) }
+                                    }
+                                    pendingEpubs = completed
+                                    status = "Conversão concluída. Escolha a pasta para salvar ${completed.size} EPUB(s)."
+                                    saveFolder.launch(null)
+                                } catch (e: Exception) {
+                                    completed.forEach { it.file.delete() }
+                                    status = "Não foi possível concluir: ${e.message ?: "erro desconhecido"}"
+                                    busy = false
+                                }
+                            }
+                        },
+                        enabled = selectedComics.isNotEmpty() && !busy && selectedComics.all { isSupportedComic(it.originalName) && it.title.isNotBlank() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Wine, contentColor = PaperLight, disabledContainerColor = Color(0xFFB9AA91)),
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (busy) "PROCESSANDO..." else "✦  CONVERTER PARA EPUB  ✦", letterSpacing = 1.sp) }
+                }
+            }
+
+            Surface(modifier = Modifier.fillMaxWidth(), color = PaperLight, shape = RoundedCornerShape(8.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Text("03  •  FORMATO DA EDIÇÃO", color = Wine, fontSize = 11.sp, letterSpacing = 1.2.sp)
+                    Text("Tamanho máximo por parte", color = Ink, fontSize = 15.sp)
+                    Text("Ajuste o limite aproximado de cada arquivo EPUB.", color = InkSoft, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         listOf(120, 190, 240).forEach { size ->
                             Button(
                                 onClick = {
@@ -254,45 +315,49 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                                     preferences.edit().putInt("max_part_size_mb", size).apply()
                                 },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (maxPartSizeMb == size) AccentDeep else Color(0xFF29415D)
+                                    containerColor = if (maxPartSizeMb == size) Wine else PaperDark,
+                                    contentColor = if (maxPartSizeMb == size) PaperLight else Ink
                                 ),
                                 modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(11.dp)
+                                shape = RoundedCornerShape(5.dp)
                             ) { Text("${size} MB") }
                         }
                     }
                 }
             }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = Panel,
-                shape = RoundedCornerShape(14.dp)
-            ) {
+
+            Surface(modifier = Modifier.fillMaxWidth(), color = Ink, shape = RoundedCornerShape(8.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("STATUS", color = Muted, fontSize = 11.sp)
-                    Spacer(Modifier.height(7.dp))
-                    Text(status, color = Color.White, fontSize = 14.sp)
+                    Text("●  CENTRAL DE IMPRESSÃO", color = Gold, fontSize = 10.sp, letterSpacing = 1.4.sp)
+                    Text("Andamento da conversão", color = PaperLight, fontSize = 16.sp)
+                    Text(status, color = PaperDark, fontSize = 12.sp)
                 }
             }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = Panel,
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("HISTÓRICO RECENTE", color = Muted, fontSize = 11.sp)
+
+            Surface(modifier = Modifier.fillMaxWidth(), color = PaperLight, shape = RoundedCornerShape(8.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("04  •  SUA COLEÇÃO", color = Wine, fontSize = 11.sp, letterSpacing = 1.2.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text("ÚLTIMAS EDIÇÕES", color = Muted, fontSize = 9.sp)
+                    }
                     if (history.isEmpty()) {
-                        Text("As conversões concluídas aparecerão aqui.", color = Color.White, fontSize = 13.sp)
+                        Text("Seu histórico aparecerá aqui após a primeira conversão.", color = InkSoft, fontSize = 12.sp)
                     } else {
-                        history.take(5).forEach { item ->
-                            Text("• $item", color = Color.White, fontSize = 12.sp)
+                        history.take(5).forEachIndexed { index, item ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("▤", color = Wine, fontSize = 16.sp)
+                                Text(item, color = Ink, fontSize = 12.sp, modifier = Modifier.padding(start = 9.dp).weight(1f))
+                            }
+                            if (index < history.take(5).lastIndex) Surface(Modifier.fillMaxWidth().height(1.dp), color = PaperDark) {}
                         }
                     }
                     if (history.isNotEmpty()) {
                         Text(
-                            "Limpar histórico",
-                            color = Accent,
-                            fontSize = 12.sp,
+                            "LIMPAR HISTÓRICO",
+                            color = Wine,
+                            fontSize = 10.sp,
+                            letterSpacing = 1.sp,
                             modifier = Modifier.padding(top = 4.dp).clickable {
                                 history = emptyList()
                                 preferences.edit().remove("conversion_history").apply()
@@ -301,7 +366,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                     }
                 }
             }
-            Text("CBZ/CBR/PDF → EPUB3 Fixed Layout", color = Muted, fontSize = 12.sp)
+            Text("HQ PARA KINDLE  •  CBZ / CBR / PDF → EPUB3 FIXED LAYOUT", color = Muted, fontSize = 9.sp, letterSpacing = 0.6.sp, modifier = Modifier.fillMaxWidth())
         }
     }
 }
