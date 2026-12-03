@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -151,37 +152,62 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = Ink,
-                shape = RoundedCornerShape(8.dp),
-                shadowElevation = 5.dp
+                shape = RoundedCornerShape(5.dp),
+                shadowElevation = 4.dp
             ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("✦  ACERVO DIGITAL  ✦", color = Gold, fontSize = 10.sp, letterSpacing = 2.sp)
+                        Text("✦  ACERVO DIGITAL", color = Gold, fontSize = 10.sp, letterSpacing = 1.8.sp)
                         Spacer(Modifier.weight(1f))
-                        Text("Nº 001", color = PaperDark, fontSize = 10.sp, letterSpacing = 1.sp)
+                        Text("EDIÇÃO Nº 001", color = PaperDark, fontSize = 9.sp, letterSpacing = 1.sp)
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text("HQ PARA", color = PaperLight, fontSize = 17.sp, letterSpacing = 2.sp)
-                            Text("KINDLE", color = Gold, fontSize = 34.sp, letterSpacing = 3.sp)
-                            Text("SUA COLEÇÃO, EM FORMATO DE LEITURA.", color = PaperDark, fontSize = 9.sp, letterSpacing = 1.sp)
+                            Text("KINDLE", color = Gold, fontSize = 32.sp, letterSpacing = 2.5.sp)
+                            Text("SUA COLEÇÃO, EM FORMATO DE LEITURA.", color = PaperDark, fontSize = 8.sp, letterSpacing = 0.7.sp)
                         }
-                        Column(
-                            modifier = Modifier.background(PaperLight, RoundedCornerShape(3.dp)).padding(7.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier.weight(1f).height(58.dp),
+                            color = Wine,
+                            shape = RoundedCornerShape(3.dp)
                         ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Surface(Modifier.height(39.dp).weight(1f), color = Wine, shape = RoundedCornerShape(2.dp)) {}
-                                Surface(Modifier.height(39.dp).weight(1f), color = Gold, shape = RoundedCornerShape(2.dp)) {}
+                            Column(Modifier.padding(7.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                                Text("01", color = PaperLight, fontSize = 8.sp)
+                                Text("QUADRO", color = PaperLight, fontSize = 9.sp, letterSpacing = 0.6.sp)
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Surface(Modifier.height(39.dp).weight(1f), color = Sepia, shape = RoundedCornerShape(2.dp)) {}
-                                Surface(Modifier.height(39.dp).weight(1f), color = InkSoft, shape = RoundedCornerShape(2.dp)) {}
+                        }
+                        Surface(
+                            modifier = Modifier.weight(1f).height(58.dp),
+                            color = Sepia,
+                            shape = RoundedCornerShape(3.dp)
+                        ) {
+                            Column(Modifier.padding(7.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                                Text("02", color = PaperLight, fontSize = 8.sp)
+                                Text("PÁGINAS", color = PaperLight, fontSize = 9.sp, letterSpacing = 0.6.sp)
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.weight(1f).height(58.dp),
+                            color = InkSoft,
+                            shape = RoundedCornerShape(3.dp)
+                        ) {
+                            Column(Modifier.padding(7.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                                Text("03", color = PaperLight, fontSize = 8.sp)
+                                Text("EPUB", color = PaperLight, fontSize = 9.sp, letterSpacing = 0.6.sp)
                             }
                         }
                     }
-                    Surface(Modifier.fillMaxWidth().height(1.dp), color = Sepia) {}
-                    Text("DA PÁGINA IMPRESSA À LEITURA DIGITAL", color = PaperDark, fontSize = 10.sp, letterSpacing = 1.5.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(Modifier.weight(1f).height(1.dp), color = Sepia) {}
+                        Text("  DA PÁGINA IMPRESSA À LEITURA DIGITAL  ", color = PaperDark, fontSize = 8.sp, letterSpacing = 0.8.sp)
+                        Surface(Modifier.weight(1f).height(1.dp), color = Sepia) {}
+                    }
                 }
             }
 
