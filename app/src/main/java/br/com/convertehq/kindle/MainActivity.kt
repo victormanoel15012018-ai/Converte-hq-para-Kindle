@@ -1,9 +1,12 @@
 package br.com.convertehq.kindle
 
 import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
 import android.provider.DocumentsContract
 import android.net.Uri
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -63,7 +66,7 @@ class MainActivity : ComponentActivity() {
 private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf("Nenhum arquivo selecionado") }
-    var status by remember { mutableStateOf("Selecione uma HQ em formato CBZ para começar.") }
+    var status by remember { mutableStateOf("Selecione uma HQ em formato CBZ ou PDF para começar.") }
     var busy by remember { mutableStateOf(false) }
     var pendingEpubs by remember { mutableStateOf<List<File>>(emptyList()) }
     val scope = rememberCoroutineScope()
@@ -74,10 +77,10 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
         if (uri != null) {
             selectedUri = uri
             selectedName = queryDisplayName(resolver, uri) ?: "HQ selecionada"
-            status = if (selectedName.lowercase(Locale.ROOT).endsWith(".cbz")) {
+            status = if (isSupportedComic(selectedName)) {
                 "Arquivo pronto para conversão."
             } else {
-                "Nesta versão inicial, a conversão está habilitada para arquivos CBZ."
+                "Formato reconhecido. CBZ e PDF podem ser convertidos nesta versão."
             }
             pendingEpubs.forEach { it.delete() }
             pendingEpubs = emptyList()
@@ -135,7 +138,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             Text("HQ PARA KINDLE", color = Accent, fontSize = 13.sp)
             Text("Converta suas HQs.", color = Color.White, fontSize = 29.sp)
             Text(
-                "Transforme arquivos CBZ em EPUB de layout fixo para leitura.",
+                "Transforme arquivos CBZ e PDF em EPUB de layout fixo para leitura.",
                 color = Muted,
                 fontSize = 15.sp
             )
@@ -164,12 +167,15 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                         status = "Lendo páginas e montando EPUB..."
                         try {
                             val results = withContext(Dispatchers.IO) {
-                                if (!selectedName.lowercase(Locale.ROOT).endsWith(".cbz")) {
-                                    error("Formato não suportado nesta versão.")
-                                }
                                 val input = resolver.openInputStream(uri)
                                     ?: error("Não foi possível abrir o arquivo.")
-                                input.use { convertCbzToEpubParts(it, selectedName, cacheDirectory) }
+                                input.use {
+                                    when (selectedName.substringAfterLast(".", "").lowercase(Locale.ROOT)) {
+                                        "cbz" -> convertCbzToEpubParts(it, selectedName, cacheDirectory)
+                                        "pdf" -> convertPdfToEpubParts(it, selectedName, cacheDirectory)
+                                        else -> error("Formato não suportado. Selecione um arquivo CBZ ou PDF.")
+                                    }
+                                }
                             }
                             pendingEpubs = results
                             saveFolder.launch(null)
@@ -180,7 +186,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                     }
                 },
                 enabled = selectedUri != null && !busy &&
-                    selectedName.lowercase(Locale.ROOT).endsWith(".cbz"),
+                    isSupportedComic(selectedName),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Accent,
                     disabledContainerColor = Color(0xFF494950)
@@ -201,10 +207,13 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                 }
             }
             Spacer(Modifier.weight(1f))
-            Text("Versão inicial • CBZ → EPUB3 Fixed Layout", color = Muted, fontSize = 12.sp)
+            Text("CBZ/PDF → EPUB3 Fixed Layout", color = Muted, fontSize = 12.sp)
         }
     }
 }
+
+private fun isSupportedComic(name: String): Boolean =
+    name.substringAfterLast(".", "").lowercase(Locale.ROOT) in setOf("cbz", "pdf")
 
 private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
     val cursor = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -216,7 +225,8 @@ private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
 private data class ComicPage(
     val entryName: String,
     val mediaType: String,
-    val imagePath: String
+    val imagePath: String,
+    val localFile: File? = null
 )
 
 private fun convertCbzToEpubParts(
@@ -286,8 +296,91 @@ private fun convertCbzToEpubParts(
     }
 }
 
+private fun convertPdfToEpubParts(
+    input: InputStream,
+    originalName: String,
+    tempDir: File,
+    maxPartBytes: Long = 180L * 1024L * 1024L
+): List<File> {
+    val source = File.createTempFile("hq-source-", ".pdf", tempDir)
+    val pageFiles = mutableListOf<File>()
+    val outputs = mutableListOf<File>()
+    try {
+        FileOutputStream(source).use { target -> input.copyTo(target) }
+        ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            PdfRenderer(descriptor).use { renderer ->
+                require(renderer.pageCount > 0) { "O PDF não contém páginas." }
+                for (pageIndex in 0 until renderer.pageCount) {
+                    renderer.openPage(pageIndex).use { page ->
+                        // Renderiza em resolução ampliada, limitando a memória por página.
+                        val scale = minOf(
+                            2.0,
+                            kotlin.math.sqrt(24_000_000.0 / (page.width.toDouble() * page.height.toDouble()))
+                        ).coerceAtLeast(0.5)
+                        val width = (page.width * scale).toInt().coerceAtLeast(1)
+                        val height = (page.height * scale).toInt().coerceAtLeast(1)
+                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                        try {
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            val imageFile = File.createTempFile("hq-page-", ".jpg", tempDir)
+                            FileOutputStream(imageFile).use { out ->
+                                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)) {
+                                    "Não foi possível processar a página ${pageIndex + 1}."
+                                }
+                            }
+                            pageFiles.add(imageFile)
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                }
+            }
+        }
+
+        val groups = mutableListOf<MutableList<File>>()
+        var current = mutableListOf<File>()
+        var currentBytes = 0L
+        pageFiles.forEach { pageFile ->
+            val size = pageFile.length()
+            if (current.isNotEmpty() && currentBytes + size > maxPartBytes) {
+                groups.add(current)
+                current = mutableListOf()
+                currentBytes = 0L
+            }
+            current.add(pageFile)
+            currentBytes += size
+        }
+        if (current.isNotEmpty()) groups.add(current)
+
+        val baseTitle = originalName.substringBeforeLast(".", originalName)
+        groups.forEachIndexed { groupIndex, group ->
+            val title = if (groups.size == 1) baseTitle
+                else "$baseTitle - Parte ${groupIndex + 1} de ${groups.size}"
+            val prepared = group.mapIndexed { index, file ->
+                ComicPage(
+                    entryName = file.name,
+                    mediaType = "image/jpeg",
+                    imagePath = "images/page${index + 1}.jpg",
+                    localFile = file
+                )
+            }
+            val output = File.createTempFile("hq-converted-", ".epub", tempDir)
+            outputs.add(output)
+            writeEpubPart(null, prepared, title, output)
+            validateEpubArchive(output, prepared)
+        }
+        return outputs
+    } catch (e: Exception) {
+        outputs.forEach { it.delete() }
+        throw e
+    } finally {
+        pageFiles.forEach { it.delete() }
+        source.delete()
+    }
+}
+
 private fun writeEpubPart(
-    archive: ZipFile,
+    archive: ZipFile?,
     prepared: List<ComicPage>,
     title: String,
     output: File
@@ -311,10 +404,15 @@ private fun writeEpubPart(
  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
 </container>""")
         prepared.forEach { page ->
-            val zipEntry = archive.getEntry(page.entryName)
-                ?: error("Página não encontrada no arquivo: ${page.entryName}")
             epub.putNextEntry(ZipEntry("OEBPS/${page.imagePath}"))
-            archive.getInputStream(zipEntry).use { it.copyTo(epub) }
+            val localFile = page.localFile
+            if (localFile != null) {
+                FileInputStream(localFile).use { it.copyTo(epub) }
+            } else {
+                val zipEntry = archive?.getEntry(page.entryName)
+                    ?: error("Página não encontrada no arquivo: ${page.entryName}")
+                archive.getInputStream(zipEntry).use { it.copyTo(epub) }
+            }
             epub.closeEntry()
         }
         val manifest = StringBuilder()
@@ -387,7 +485,7 @@ private fun validateEpubArchive(file: File, pages: List<ComicPage>) {
 private fun cleanupTemporaryFiles(directory: File) {
     val cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
     directory.listFiles()?.forEach { file ->
-        if ((file.name.startsWith("hq-source-") || file.name.startsWith("hq-converted-")) &&
+        if ((file.name.startsWith("hq-source-") || file.name.startsWith("hq-converted-") || file.name.startsWith("hq-page-")) &&
             file.lastModified() < cutoff
         ) {
             file.delete()
