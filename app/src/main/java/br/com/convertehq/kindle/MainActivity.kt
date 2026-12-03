@@ -31,6 +31,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -175,61 +177,66 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                 color = Muted,
                 fontSize = 15.sp
             )
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = Panel,
-                shape = RoundedCornerShape(18.dp)
-            ) {
+            Surface(modifier = Modifier.fillMaxWidth(), color = Panel, shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("ARQUIVO DE ORIGEM", color = Muted, fontSize = 11.sp)
-                    Text(selectedName, color = Color.White, fontSize = 16.sp)
-                    Button(
-                        onClick = { openFile.launch(arrayOf("*/*")) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Selecionar HQ")
+                    Text("ARQUIVOS DE ORIGEM", color = Muted, fontSize = 11.sp)
+                    Text(if (selectedComics.isEmpty()) "Nenhum arquivo selecionado" else "${selectedComics.size} HQ(s) selecionada(s)", color = Color.White, fontSize = 16.sp)
+                    Button(onClick = { openFiles.launch(arrayOf("*/*")) }, colors = ButtonDefaults.buttonColors(containerColor = Accent), modifier = Modifier.fillMaxWidth()) {
+                        Text("Selecionar HQs")
+                    }
+                    selectedComics.forEachIndexed { index, comic ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(comic.originalName, color = Muted, fontSize = 11.sp)
+                            OutlinedTextField(
+                                value = comic.title,
+                                onValueChange = { value -> selectedComics = selectedComics.toMutableList().also { it[index] = it[index].copy(title = value) } },
+                                modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Título da HQ ${index + 1}") },
+                                colors = TextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, focusedContainerColor = Ink, unfocusedContainerColor = Ink, focusedLabelColor = Color(0xFFFFC247), unfocusedLabelColor = Muted, focusedIndicatorColor = Accent, unfocusedIndicatorColor = Muted)
+                            )
+                        }
                     }
                 }
             }
             Button(
                 onClick = {
-                    val uri = selectedUri ?: return@Button
+                    val comics = selectedComics
                     scope.launch {
                         busy = true
-                        status = "Lendo páginas e montando EPUB..."
+                        val completed = mutableListOf<PendingEpub>()
                         try {
-                            val results = withContext(Dispatchers.IO) {
-                                val input = resolver.openInputStream(uri)
-                                    ?: error("Não foi possível abrir o arquivo.")
-                                input.use {
-                                    when (selectedName.substringAfterLast(".", "").lowercase(Locale.ROOT)) {
-                                        "cbz" -> convertCbzToEpubParts(it, selectedName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
-                                        "cbr" -> convertCbrToEpubParts(it, selectedName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
-                                        "pdf" -> convertPdfToEpubParts(it, selectedName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
-                                        else -> error("Formato não suportado. Selecione CBZ, CBR ou PDF.")
+                            comics.forEachIndexed { index, comic ->
+                                require(comic.title.isNotBlank()) { "Informe o título de ${comic.originalName}." }
+                                status = "Convertendo HQ ${index + 1} de ${comics.size}: ${comic.title}"
+                                val parts = withContext(Dispatchers.IO) {
+                                    val input = resolver.openInputStream(comic.uri) ?: error("Não foi possível abrir ${comic.originalName}.")
+                                    val ext = comic.originalName.substringAfterLast(".", "").lowercase(Locale.ROOT)
+                                    val titledName = "${comic.title.trim()}.$ext"
+                                    input.use {
+                                        when (ext) {
+                                            "cbz" -> convertCbzToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
+                                            "cbr" -> convertCbrToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
+                                            "pdf" -> convertPdfToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
+                                            else -> error("Formato não suportado: ${comic.originalName}")
+                                        }
                                     }
                                 }
+                                parts.forEachIndexed { partIndex, file -> completed.add(PendingEpub(file, comic.title.trim(), partIndex + 1, parts.size)) }
                             }
-                            pendingEpubs = results
+                            pendingEpubs = completed
+                            status = "Conversão concluída. Escolha a pasta para salvar ${completed.size} EPUB(s)."
                             saveFolder.launch(null)
                         } catch (e: Exception) {
-                            status = "Não foi possível converter: ${e.message ?: "erro desconhecido"}"
+                            completed.forEach { it.file.delete() }
+                            status = "Não foi possível concluir: ${e.message ?: "erro desconhecido"}"
                             busy = false
                         }
                     }
                 },
-                enabled = selectedUri != null && !busy &&
-                    isSupportedComic(selectedName),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Accent,
-                    disabledContainerColor = Color(0xFF494950)
-                ),
+                enabled = selectedComics.isNotEmpty() && !busy && selectedComics.all { isSupportedComic(it.originalName) && it.title.isNotBlank() },
+                colors = ButtonDefaults.buttonColors(containerColor = Accent, disabledContainerColor = Color(0xFF494950)),
                 modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(if (busy) "Processando..." else "Converter para EPUB")
-            }
-            Surface(
+            ) { Text(if (busy) "Processando..." else "Converter HQ(s) para EPUB") }
+                        Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = Panel,
                 shape = RoundedCornerShape(14.dp)
@@ -295,6 +302,9 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
         }
     }
 }
+
+private data class SelectedComic(val uri: Uri, val originalName: String, val title: String)
+private data class PendingEpub(val file: File, val title: String, val partNumber: Int, val totalParts: Int)
 
 private fun isSupportedComic(name: String): Boolean =
     name.substringAfterLast(".", "").lowercase(Locale.ROOT) in setOf("cbz", "cbr", "pdf")
