@@ -98,7 +98,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                             treeUri, DocumentsContract.getTreeDocumentId(treeUri)
                         )
                         val baseName = selectedName.substringBeforeLast('.', selectedName)
-                            .replace(Regex("[\\\\/:*?\\"<>|]"), "_")
+                            .replace(Regex("""[\\/:*?"<>|]"""), "_")
                         files.forEachIndexed { index, file ->
                             val partLabel = if (files.size > 1) " - Parte ${index + 1} de ${files.size}" else ""
                             val outputName = "$baseName$partLabel.epub"
