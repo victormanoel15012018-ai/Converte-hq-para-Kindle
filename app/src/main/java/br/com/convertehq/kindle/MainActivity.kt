@@ -29,6 +29,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -76,26 +78,26 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             .split("\n").filter { it.isNotBlank() }.take(10))
     }
     var maxPartSizeMb by remember { mutableIntStateOf(preferences.getInt("max_part_size_mb", 190).let { if (it == 180) 190 else it }) }
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
-    var selectedName by remember { mutableStateOf("Nenhum arquivo selecionado") }
+    var selectedComics by remember { mutableStateOf<List<SelectedComic>>(emptyList()) }
+    var pendingEpubs by remember { mutableStateOf<List<PendingEpub>>(emptyList()) }
     var status by remember { mutableStateOf("Selecione uma HQ em formato CBZ, CBR ou PDF para começar.") }
     var busy by remember { mutableStateOf(false) }
-    var pendingEpubs by remember { mutableStateOf<List<File>>(emptyList()) }
     val scope = rememberCoroutineScope()
 
-    val openFile = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            selectedUri = uri
-            selectedName = queryDisplayName(resolver, uri) ?: "HQ selecionada"
-            status = if (isSupportedComic(selectedName)) {
-                "Arquivo pronto para conversão."
-            } else {
-                "Formato reconhecido. CBZ, CBR e PDF podem ser convertidos nesta versão."
-            }
-            pendingEpubs.forEach { it.delete() }
+    val openFiles = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pendingEpubs.forEach { it.file.delete() }
             pendingEpubs = emptyList()
+            selectedComics = uris.map { uri ->
+                runCatching { resolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                val name = queryDisplayName(resolver, uri) ?: "HQ selecionada"
+                SelectedComic(uri, name, name.substringBeforeLast('.', name))
+            }
+            status = if (selectedComics.all { isSupportedComic(it.originalName) })
+                "${selectedComics.size} HQ(s) selecionada(s). Revise os títulos antes de converter."
+            else "Há arquivos em formato não suportado. Use CBZ, CBR ou PDF."
         }
     }
 
