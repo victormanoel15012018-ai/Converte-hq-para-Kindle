@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,6 +67,13 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
+    val context = LocalContext.current
+    val preferences = remember { context.getSharedPreferences("hq_kindle_settings", android.content.Context.MODE_PRIVATE) }
+    var history by remember {
+        mutableStateOf(preferences.getString("conversion_history", "").orEmpty()
+            .split("\n").filter { it.isNotBlank() }.take(10))
+    }
+    var maxPartSizeMb by remember { mutableIntStateOf(preferences.getInt("max_part_size_mb", 180)) }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var selectedName by remember { mutableStateOf("Nenhum arquivo selecionado") }
     var status by remember { mutableStateOf("Selecione uma HQ em formato CBZ, CBR ou PDF para começar.") }
@@ -115,6 +124,9 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                         }
                     }
                     status = "${files.size} arquivo(s) EPUB exportado(s) com sucesso."
+                    val record = "$selectedName • ${files.size} EPUB(s)"
+                    history = (listOf(record) + history).take(10)
+                    preferences.edit().putString("conversion_history", history.joinToString("\n")).apply()
                 } catch (e: Exception) {
                     status = "Falha ao salvar: ${e.message ?: "erro desconhecido"}"
                 } finally {
@@ -172,9 +184,9 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                                     ?: error("Não foi possível abrir o arquivo.")
                                 input.use {
                                     when (selectedName.substringAfterLast(".", "").lowercase(Locale.ROOT)) {
-                                        "cbz" -> convertCbzToEpubParts(it, selectedName, cacheDirectory)
-                                        "cbr" -> convertCbrToEpubParts(it, selectedName, cacheDirectory)
-                                        "pdf" -> convertPdfToEpubParts(it, selectedName, cacheDirectory)
+                                        "cbz" -> convertCbzToEpubParts(it, selectedName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
+                                        "cbr" -> convertCbrToEpubParts(it, selectedName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
+                                        "pdf" -> convertPdfToEpubParts(it, selectedName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
                                         else -> error("Formato não suportado. Selecione CBZ, CBR ou PDF.")
                                     }
                                 }
@@ -202,10 +214,61 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                 color = Panel,
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Column(Modifier.padding(16.dp)) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("TAMANHO MÁXIMO POR PARTE", color = Muted, fontSize = 11.sp)
+                    Text("Ajuste o limite aproximado de cada EPUB.", color = Color.White, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(120, 180, 240).forEach { size ->
+                            Button(
+                                onClick = {
+                                    maxPartSizeMb = size
+                                    preferences.edit().putInt("max_part_size_mb", size).apply()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (maxPartSizeMb == size) Accent else Color(0xFF393940)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) { Text("${size} MB") }
+                        }
+                    }
+                }
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = Panel,
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text("STATUS", color = Muted, fontSize = 11.sp)
                     Spacer(Modifier.height(7.dp))
                     Text(status, color = Color.White, fontSize = 14.sp)
+                }
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = Panel,
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("HISTÓRICO RECENTE", color = Muted, fontSize = 11.sp)
+                    if (history.isEmpty()) {
+                        Text("As conversões concluídas aparecerão aqui.", color = Color.White, fontSize = 13.sp)
+                    } else {
+                        history.take(5).forEach { item ->
+                            Text("• $item", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                    if (history.isNotEmpty()) {
+                        Text(
+                            "Limpar histórico",
+                            color = Accent,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 4.dp).clickable {
+                                history = emptyList()
+                                preferences.edit().remove("conversion_history").apply()
+                            }
+                        )
+                    }
                 }
             }
             Spacer(Modifier.weight(1f))
