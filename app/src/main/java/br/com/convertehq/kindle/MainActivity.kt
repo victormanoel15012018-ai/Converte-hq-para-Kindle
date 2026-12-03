@@ -294,8 +294,8 @@ private fun convertCbzToEpub(input: InputStream, originalName: String, tempDir: 
 </package>"""
                 addText("OEBPS/content.opf", opf)
             }
+            validateEpubArchive(output, prepared)
         }
-        validateEpubArchive(output, prepared)
         return output
     } catch (e: Exception) {
         output.delete()
