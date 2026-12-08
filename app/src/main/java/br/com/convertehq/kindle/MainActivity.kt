@@ -2,7 +2,6 @@ package br.com.convertehq.kindle
 
 import android.content.ContentResolver
 import android.graphics.Bitmap
-import android.graphics.pdf.PdfRenderer
 import android.provider.DocumentsContract
 import android.net.Uri
 import com.github.junrar.Archive
@@ -10,7 +9,6 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import android.os.Bundle
-import android.os.ParcelFileDescriptor
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -103,12 +101,15 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             pendingEpubs = emptyList()
             selectedComics = uris.map { uri ->
                 runCatching { resolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                val name = queryDisplayName(resolver, uri) ?: "HQ selecionada"
+                val name = queryDisplayName(resolver, uri) ?: "Arquivo selecionado"
                 SelectedComic(uri, name, name.substringBeforeLast('.', name))
             }
-            status = if (selectedComics.all { isSupportedComic(it.originalName) })
-                "${selectedComics.size} HQ(s) selecionada(s). Revise os títulos antes de converter."
-            else "Há arquivos em formato não suportado. Use CBZ, CBR, PDF ou EPUB."
+            val unsupported = selectedComics.filterNot { isSupportedInput(it.originalName) }
+            status = if (unsupported.isEmpty()) {
+                val hqCount = selectedComics.count { inputType(it.originalName) == "HQ" }
+                val documentCount = selectedComics.size - hqCount
+                "${selectedComics.size} arquivo(s) selecionado(s): ${hqCount} HQ(s) e ${documentCount} documento(s)."
+            } else "Formato não suportado: ${unsupported.joinToString { it.originalName }}. Use CBZ, CBR, PDF ou EPUB."
         }
     }
 
@@ -134,7 +135,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                         }
                     }
                     status = "${exports.size} arquivo(s) EPUB exportado(s) com sucesso."
-                    val record = "${selectedComics.size} HQ(s) • ${exports.size} EPUB(s)"
+                    val record = "${selectedComics.size} arquivo(s) • ${exports.size} EPUB(s)"
                     history = (listOf(record) + history).take(10)
                     preferences.edit().putString("conversion_history", history.joinToString("\n")).apply()
                 } catch (e: Exception) { status = "Falha ao salvar: ${e.message ?: "erro desconhecido"}" }
@@ -217,8 +218,8 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
 
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("SUA OFICINA DE CONVERSÃO", color = Wine, fontSize = 11.sp, letterSpacing = 1.4.sp)
-                Text("Prepare suas HQs para o Kindle.", color = Ink, fontSize = 21.sp)
-                Text("CBZ / CBR → EPUB FIXED LAYOUT  •  PDF → EPUB REFLUÍVEL", color = InkSoft, fontSize = 10.sp, letterSpacing = 0.5.sp)
+                Text("Prepare seus arquivos para o Kindle.", color = Ink, fontSize = 21.sp)
+                Text("CBZ / CBR → HQ EM PÁGINAS  •  PDF / EPUB → TEXTO E DOCUMENTOS", color = InkSoft, fontSize = 10.sp, letterSpacing = 0.5.sp)
             }
 
             Surface(
@@ -241,8 +242,8 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                         shape = RoundedCornerShape(5.dp),
                     ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(if (selectedComics.isEmpty()) "▧  Nenhuma HQ adicionada" else "▧  ${selectedComics.size} HQ(s) na seleção", color = Ink, fontSize = 14.sp)
-                            Text("Adicione um ou vários arquivos para conversão em lote.", color = InkSoft, fontSize = 11.sp)
+                            Text(if (selectedComics.isEmpty()) "▧  Nenhum arquivo adicionado" else "▧  ${selectedComics.size} arquivo(s) na seleção", color = Ink, fontSize = 14.sp)
+                            Text("Adicione HQs ou documentos para conversão em lote.", color = InkSoft, fontSize = 11.sp)
                         }
                     }
                     Button(
@@ -250,18 +251,18 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                         colors = ButtonDefaults.buttonColors(containerColor = Wine, contentColor = PaperLight),
                         shape = RoundedCornerShape(5.dp),
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("＋  ADICIONAR HQ(S)", letterSpacing = 1.sp) }
+                    ) { Text("＋  ADICIONAR ARQUIVO(S)", letterSpacing = 1.sp) }
 
                     selectedComics.forEachIndexed { index, comic ->
                         Surface(Modifier.fillMaxWidth(), color = Paper, shape = RoundedCornerShape(5.dp)) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text("EDIÇÃO ${index + 1}  •  ${comic.originalName}", color = InkSoft, fontSize = 10.sp)
+                                Text("${inputType(comic.originalName)} ${index + 1}  •  ${comic.originalName}", color = InkSoft, fontSize = 10.sp)
                                 OutlinedTextField(
                                     value = comic.title,
                                     onValueChange = { value -> selectedComics = selectedComics.toMutableList().also { it[index] = it[index].copy(title = value) } },
                                     modifier = Modifier.fillMaxWidth(),
                                     singleLine = true,
-                                    label = { Text("Título da HQ") },
+                                    label = { Text("Título de saída") },
                                     colors = TextFieldDefaults.colors(
                                         focusedTextColor = Ink,
                                         unfocusedTextColor = Ink,
@@ -298,7 +299,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                                 try {
                                     comics.forEachIndexed { index, comic ->
                                         require(comic.title.isNotBlank()) { "Informe o título de ${comic.originalName}." }
-                                        status = "Convertendo HQ ${index + 1} de ${comics.size}: ${comic.title}"
+                                        status = "Convertendo ${inputType(comic.originalName)} ${index + 1} de ${comics.size}: ${comic.title}"
                                         val parts = withContext(Dispatchers.IO) {
                                             val input = resolver.openInputStream(comic.uri) ?: error("Não foi possível abrir ${comic.originalName}.")
                                             val ext = comic.originalName.substringAfterLast(".", "").lowercase(Locale.ROOT)
@@ -325,7 +326,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                                 }
                             }
                         },
-                        enabled = selectedComics.isNotEmpty() && !busy && selectedComics.all { isSupportedComic(it.originalName) && it.title.isNotBlank() },
+                        enabled = selectedComics.isNotEmpty() && !busy && selectedComics.all { isSupportedInput(it.originalName) && it.title.isNotBlank() },
                         colors = ButtonDefaults.buttonColors(containerColor = Wine, contentColor = PaperLight, disabledContainerColor = Color(0xFFB9AA91)),
                         shape = RoundedCornerShape(5.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -405,8 +406,15 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
 private data class SelectedComic(val uri: Uri, val originalName: String, val title: String)
 private data class PendingEpub(val file: File, val title: String, val partNumber: Int, val totalParts: Int)
 
-private fun isSupportedComic(name: String): Boolean =
+private fun isSupportedInput(name: String): Boolean =
     name.substringAfterLast(".", "").lowercase(Locale.ROOT) in setOf("cbz", "cbr", "pdf", "epub")
+
+private fun inputType(name: String): String = when (name.substringAfterLast(".", "").lowercase(Locale.ROOT)) {
+    "cbz", "cbr" -> "HQ"
+    "pdf" -> "PDF"
+    "epub" -> "EPUB"
+    else -> "Arquivo"
+}
 
 private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
     val cursor = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -607,20 +615,18 @@ private fun convertPdfToEpubParts(
                     endPage = pageIndex + 1
                 }
                 val text = stripper.getText(document)
-                    .replace("\u0000", "")
+                    .replace("\\u0000", "")
                     .trim()
                 extractedPages.add(ExtractedPdfPage(pageIndex + 1, text))
             }
         }
 
-        // Se o PDF não possui texto extraível em todas as páginas, preserva-se
-        // a rota visual existente para não descartar páginas escaneadas.
-        val hasSelectableText = extractedPages.isNotEmpty() &&
-            extractedPages.all { it.text.length >= 5 } &&
-            extractedPages.sumOf { it.text.length } >= 200
-
-        if (!hasSelectableText) {
-            return convertScannedPdfToFixedLayout(source, originalName, tempDir, maxPartBytes)
+        // Um PDF textual não deve cair para a conversão por imagens só porque
+        // contém páginas em branco, páginas de rosto ou páginas com pouco texto.
+        val totalCharacters = extractedPages.sumOf { it.text.length }
+        val minimumText = maxOf(200, extractedPages.size * 20)
+        require(totalCharacters >= minimumText) {
+            "Este PDF não contém texto selecionável suficiente para uma conversão textual ($totalCharacters caracteres extraídos). Ele pode ser digitalizado como imagem. A conversão por OCR ainda não está disponível; nenhum EPUB de páginas-imagem foi criado."
         }
 
         val groups = mutableListOf<MutableList<ExtractedPdfPage>>()
@@ -653,71 +659,6 @@ private fun convertPdfToEpubParts(
         throw e
     } finally {
         source.delete()
-    }
-}
-
-private fun convertScannedPdfToFixedLayout(
-    source: File,
-    originalName: String,
-    tempDir: File,
-    maxPartBytes: Long
-): List<File> {
-    val pageFiles = mutableListOf<File>()
-    val outputs = mutableListOf<File>()
-    try {
-        ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-            PdfRenderer(descriptor).use { renderer ->
-                require(renderer.pageCount > 0) { "O PDF não contém páginas." }
-                for (pageIndex in 0 until renderer.pageCount) {
-                    renderer.openPage(pageIndex).use { page ->
-                        val scale = minOf(
-                            2.0,
-                            kotlin.math.sqrt(24_000_000.0 / (page.width.toDouble() * page.height.toDouble()))
-                        ).coerceAtLeast(0.5)
-                        val width = (page.width * scale).toInt().coerceAtLeast(1)
-                        val height = (page.height * scale).toInt().coerceAtLeast(1)
-                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                        try {
-                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            val imageFile = File.createTempFile("hq-page-", ".jpg", tempDir)
-                            FileOutputStream(imageFile).use { out ->
-                                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)) {
-                                    "Não foi possível processar a página ${pageIndex + 1}."
-                                }
-                            }
-                            pageFiles.add(imageFile)
-                        } finally { bitmap.recycle() }
-                    }
-                }
-            }
-        }
-        val groups = mutableListOf<MutableList<File>>()
-        var current = mutableListOf<File>()
-        var bytes = 0L
-        pageFiles.forEach { file ->
-            if (current.isNotEmpty() && bytes + file.length() > maxPartBytes) {
-                groups.add(current); current = mutableListOf(); bytes = 0L
-            }
-            current.add(file); bytes += file.length()
-        }
-        if (current.isNotEmpty()) groups.add(current)
-        val baseTitle = originalName.substringBeforeLast(".", originalName)
-        groups.forEachIndexed { groupIndex, group ->
-            val title = if (groups.size == 1) baseTitle else "$baseTitle - Parte ${groupIndex + 1} de ${groups.size}"
-            val prepared = group.mapIndexed { index, file ->
-                ComicPage(file.name, "image/jpeg", "images/page${index + 1}.jpg", file)
-            }
-            val output = File.createTempFile("hq-converted-", ".epub", tempDir)
-            outputs.add(output)
-            writeEpubPart(null, prepared, title, output)
-            validateEpubArchive(output, prepared)
-        }
-        return outputs
-    } catch (e: Exception) {
-        outputs.forEach { it.delete() }
-        throw e
-    } finally {
-        pageFiles.forEach { it.delete() }
     }
 }
 
