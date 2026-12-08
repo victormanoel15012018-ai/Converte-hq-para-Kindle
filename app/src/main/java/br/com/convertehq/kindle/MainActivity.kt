@@ -6,6 +6,9 @@ import android.graphics.pdf.PdfRenderer
 import android.provider.DocumentsContract
 import android.net.Uri
 import com.github.junrar.Archive
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import androidx.activity.ComponentActivity
@@ -67,6 +70,7 @@ private val Muted = Color(0xFF806D59)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PDFBoxResourceLoader.init(applicationContext)
         setContent {
             MaterialTheme {
                 cleanupTemporaryFiles(cacheDir)
@@ -104,7 +108,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             }
             status = if (selectedComics.all { isSupportedComic(it.originalName) })
                 "${selectedComics.size} HQ(s) selecionada(s). Revise os títulos antes de converter."
-            else "Há arquivos em formato não suportado. Use CBZ, CBR ou PDF."
+            else "Há arquivos em formato não suportado. Use CBZ, CBR, PDF ou EPUB."
         }
     }
 
@@ -214,7 +218,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("SUA OFICINA DE CONVERSÃO", color = Wine, fontSize = 11.sp, letterSpacing = 1.4.sp)
                 Text("Prepare suas HQs para o Kindle.", color = Ink, fontSize = 21.sp)
-                Text("CBZ  •  CBR  •  PDF     →     EPUB DE LAYOUT FIXO", color = InkSoft, fontSize = 10.sp, letterSpacing = 0.5.sp)
+                Text("CBZ / CBR → EPUB FIXED LAYOUT  •  PDF → EPUB REFLUÍVEL", color = InkSoft, fontSize = 10.sp, letterSpacing = 0.5.sp)
             }
 
             Surface(
@@ -304,6 +308,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                                                     "cbz" -> convertCbzToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
                                                     "cbr" -> convertCbrToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
                                                     "pdf" -> convertPdfToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
+                                                    "epub" -> prepareEpubForKindle(it, titledName, cacheDirectory)
                                                     else -> error("Formato não suportado: ${comic.originalName}")
                                                 }
                                             }
@@ -392,7 +397,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                     }
                 }
             }
-            Text("HQ PARA KINDLE  •  CBZ / CBR / PDF → EPUB3 FIXED LAYOUT", color = Muted, fontSize = 9.sp, letterSpacing = 0.6.sp, modifier = Modifier.fillMaxWidth())
+            Text("HQ PARA KINDLE  •  CBZ / CBR → FIXED LAYOUT  •  PDF → REFLUÍVEL", color = Muted, fontSize = 9.sp, letterSpacing = 0.6.sp, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -401,7 +406,7 @@ private data class SelectedComic(val uri: Uri, val originalName: String, val tit
 private data class PendingEpub(val file: File, val title: String, val partNumber: Int, val totalParts: Int)
 
 private fun isSupportedComic(name: String): Boolean =
-    name.substringAfterLast(".", "").lowercase(Locale.ROOT) in setOf("cbz", "cbr", "pdf")
+    name.substringAfterLast(".", "").lowercase(Locale.ROOT) in setOf("cbz", "cbr", "pdf", "epub")
 
 private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
     val cursor = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -577,23 +582,94 @@ private fun detectImageMediaType(file: File): String = when (file.extension.lowe
     else -> error("Formato de imagem não reconhecido.")
 }
 
+private data class ExtractedPdfPage(val number: Int, val text: String)
+
 private fun convertPdfToEpubParts(
     input: InputStream,
     originalName: String,
     tempDir: File,
-    maxPartBytes: Long = 180L * 1024L * 1024L
+    maxPartBytes: Long = 190L * 1024L * 1024L
 ): List<File> {
     val source = File.createTempFile("hq-source-", ".pdf", tempDir)
-    val pageFiles = mutableListOf<File>()
     val outputs = mutableListOf<File>()
     try {
         FileOutputStream(source).use { target -> input.copyTo(target) }
+        val extractedPages = mutableListOf<ExtractedPdfPage>()
+        PDDocument.load(source).use { document ->
+            require(!document.isEncrypted) {
+                "Este PDF está protegido por senha e não pode ser convertido."
+            }
+            require(document.numberOfPages > 0) { "O PDF não contém páginas." }
+            for (pageIndex in 0 until document.numberOfPages) {
+                val stripper = PDFTextStripper().apply {
+                    sortByPosition = true
+                    startPage = pageIndex + 1
+                    endPage = pageIndex + 1
+                }
+                val text = stripper.getText(document)
+                    .replace("\u0000", "")
+                    .trim()
+                extractedPages.add(ExtractedPdfPage(pageIndex + 1, text))
+            }
+        }
+
+        // Se o PDF não possui texto extraível em todas as páginas, preserva-se
+        // a rota visual existente para não descartar páginas escaneadas.
+        val hasSelectableText = extractedPages.isNotEmpty() &&
+            extractedPages.all { it.text.length >= 5 } &&
+            extractedPages.sumOf { it.text.length } >= 200
+
+        if (!hasSelectableText) {
+            return convertScannedPdfToFixedLayout(source, originalName, tempDir, maxPartBytes)
+        }
+
+        val groups = mutableListOf<MutableList<ExtractedPdfPage>>()
+        var current = mutableListOf<ExtractedPdfPage>()
+        var currentBytes = 0L
+        extractedPages.forEach { page ->
+            val estimate = page.text.toByteArray(Charsets.UTF_8).size.toLong() + 512L
+            if (current.isNotEmpty() && currentBytes + estimate > maxPartBytes) {
+                groups.add(current)
+                current = mutableListOf()
+                currentBytes = 0L
+            }
+            current.add(page)
+            currentBytes += estimate
+        }
+        if (current.isNotEmpty()) groups.add(current)
+
+        val baseTitle = originalName.substringBeforeLast(".", originalName)
+        groups.forEachIndexed { groupIndex, group ->
+            val title = if (groups.size == 1) baseTitle
+                else "$baseTitle - Parte ${groupIndex + 1} de ${groups.size}"
+            val output = File.createTempFile("hq-converted-", ".epub", tempDir)
+            outputs.add(output)
+            writeReflowablePdfEpub(group, title, output)
+            validateReflowableEpub(output, group.size)
+        }
+        return outputs
+    } catch (e: Exception) {
+        outputs.forEach { it.delete() }
+        throw e
+    } finally {
+        source.delete()
+    }
+}
+
+private fun convertScannedPdfToFixedLayout(
+    source: File,
+    originalName: String,
+    tempDir: File,
+    maxPartBytes: Long
+): List<File> {
+    val pageFiles = mutableListOf<File>()
+    val outputs = mutableListOf<File>()
+    try {
         ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
             PdfRenderer(descriptor).use { renderer ->
                 require(renderer.pageCount > 0) { "O PDF não contém páginas." }
                 for (pageIndex in 0 until renderer.pageCount) {
                     renderer.openPage(pageIndex).use { page ->
-                        // Renderiza em resolução ampliada, limitando a memória por página.
                         val scale = minOf(
                             2.0,
                             kotlin.math.sqrt(24_000_000.0 / (page.width.toDouble() * page.height.toDouble()))
@@ -610,40 +686,26 @@ private fun convertPdfToEpubParts(
                                 }
                             }
                             pageFiles.add(imageFile)
-                        } finally {
-                            bitmap.recycle()
-                        }
+                        } finally { bitmap.recycle() }
                     }
                 }
             }
         }
-
         val groups = mutableListOf<MutableList<File>>()
         var current = mutableListOf<File>()
-        var currentBytes = 0L
-        pageFiles.forEach { pageFile ->
-            val size = pageFile.length()
-            if (current.isNotEmpty() && currentBytes + size > maxPartBytes) {
-                groups.add(current)
-                current = mutableListOf()
-                currentBytes = 0L
+        var bytes = 0L
+        pageFiles.forEach { file ->
+            if (current.isNotEmpty() && bytes + file.length() > maxPartBytes) {
+                groups.add(current); current = mutableListOf(); bytes = 0L
             }
-            current.add(pageFile)
-            currentBytes += size
+            current.add(file); bytes += file.length()
         }
         if (current.isNotEmpty()) groups.add(current)
-
         val baseTitle = originalName.substringBeforeLast(".", originalName)
         groups.forEachIndexed { groupIndex, group ->
-            val title = if (groups.size == 1) baseTitle
-                else "$baseTitle - Parte ${groupIndex + 1} de ${groups.size}"
+            val title = if (groups.size == 1) baseTitle else "$baseTitle - Parte ${groupIndex + 1} de ${groups.size}"
             val prepared = group.mapIndexed { index, file ->
-                ComicPage(
-                    entryName = file.name,
-                    mediaType = "image/jpeg",
-                    imagePath = "images/page${index + 1}.jpg",
-                    localFile = file
-                )
+                ComicPage(file.name, "image/jpeg", "images/page${index + 1}.jpg", file)
             }
             val output = File.createTempFile("hq-converted-", ".epub", tempDir)
             outputs.add(output)
@@ -656,7 +718,88 @@ private fun convertPdfToEpubParts(
         throw e
     } finally {
         pageFiles.forEach { it.delete() }
-        source.delete()
+    }
+}
+
+private fun writeReflowablePdfEpub(pages: List<ExtractedPdfPage>, title: String, output: File) {
+    ZipOutputStream(FileOutputStream(output)).use { epub ->
+        fun add(path: String, value: String, stored: Boolean = false) {
+            val data = value.toByteArray(Charsets.UTF_8)
+            val entry = ZipEntry(path)
+            if (stored) {
+                entry.method = ZipEntry.STORED
+                entry.size = data.size.toLong()
+                entry.crc = java.util.zip.CRC32().apply { update(data) }.value
+            }
+            epub.putNextEntry(entry); epub.write(data); epub.closeEntry()
+        }
+        add("mimetype", "application/epub+zip", true)
+        add("META-INF/container.xml", """<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
+        add("OEBPS/styles/book.css", """
+body{font-family:serif;line-height:1.55;margin:5%;color:#222}
+h1{font-size:1.5em;margin:0 0 1em}
+.page{margin:0 0 2em;break-after:page}
+.page-label{font-size:.75em;color:#777;border-bottom:1px solid #bbb;padding-bottom:.4em}
+.content{white-space:pre-wrap;overflow-wrap:anywhere}
+""".trimIndent())
+        val manifest = StringBuilder("""<item id="css" href="styles/book.css" media-type="text/css"/>""")
+        val spine = StringBuilder()
+        val nav = StringBuilder()
+        pages.forEachIndexed { index, page ->
+            val id = index + 1
+            manifest.append("""<item id="page$id" href="page$id.xhtml" media-type="application/xhtml+xml"/>""")
+            spine.append("""<itemref idref="page$id"/>""")
+            nav.append("""<li><a href="page$id.xhtml">Página ${page.number}</a></li>""")
+            val safeText = xmlEscape(page.text)
+            val body = safeText.split("\n").joinToString("<br/>")
+            add("OEBPS/page$id.xhtml", """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="pt-BR">
+<head><title>${xmlEscape(title)} - Página ${page.number}</title><link rel="stylesheet" type="text/css" href="styles/book.css"/></head>
+<body><section class="page"><h1>${xmlEscape(title)}</h1><div class="page-label">Página original ${page.number}</div><p class="content">$body</p></section></body></html>""")
+        }
+        add("OEBPS/nav.xhtml", """<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>Sumário</title></head><body><nav epub:type="toc" id="toc"><h1>Sumário</h1><ol>$nav</ol></nav></body></html>""")
+        add("OEBPS/content.opf", """<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid" xml:lang="pt-BR">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">urn:uuid:${java.util.UUID.randomUUID()}</dc:identifier><dc:title>${xmlEscape(title)}</dc:title><dc:language>pt-BR</dc:language><meta property="dcterms:modified">${java.time.Instant.now().toString().substring(0,19)}Z</meta><meta property="rendition:layout">reflowable</meta></metadata>
+<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>$manifest</manifest>
+<spine>$spine</spine></package>""")
+    }
+}
+
+private fun validateReflowableEpub(file: File, pageCount: Int) {
+    require(file.isFile && file.length() > 0L) { "O EPUB refluível gerado está vazio." }
+    ZipFile(file).use { zip ->
+        val names = zip.entries().asSequence().map { it.name }.toSet()
+        require("mimetype" in names && "META-INF/container.xml" in names && "OEBPS/content.opf" in names && "OEBPS/nav.xhtml" in names) {
+            "Estrutura EPUB3 incompleta."
+        }
+        val opf = zip.getInputStream(zip.getEntry("OEBPS/content.opf")).bufferedReader().use { it.readText() }
+        require(opf.contains("version=\"3.0\"") && opf.contains("reflowable")) { "O arquivo não declara EPUB3 refluível." }
+        repeat(pageCount) { require("OEBPS/page${it + 1}.xhtml" in names) { "Página textual ausente no EPUB." } }
+    }
+}
+
+private fun prepareEpubForKindle(input: InputStream, originalName: String, tempDir: File): List<File> {
+    val output = File.createTempFile("hq-converted-", ".epub", tempDir)
+    try {
+        FileOutputStream(output).use { target -> input.copyTo(target) }
+        ZipFile(output).use { zip ->
+            require(zip.getEntry("mimetype") != null && zip.getEntry("META-INF/container.xml") != null) {
+                "O arquivo não possui a estrutura básica de um EPUB válido."
+            }
+            val container = zip.getInputStream(zip.getEntry("META-INF/container.xml")).bufferedReader().use { it.readText() }
+            val opfPath = Regex("""full-path=["']([^"']+.opf)["']""").find(container)?.groupValues?.get(1)
+                ?: error("Não foi possível localizar o pacote OPF do EPUB.")
+            require(zip.getEntry(opfPath) != null) { "O pacote OPF do EPUB não foi encontrado." }
+        }
+        return listOf(output)
+    } catch (e: Exception) {
+        output.delete()
+        throw e
     }
 }
 
