@@ -783,7 +783,7 @@ figure img{max-width:100%;height:auto;object-fit:contain}
             page.images.forEach { image ->
                 imageIndex++
                 val itemId = "image$imageIndex"
-                val href = image.path.removePrefix("images/")
+                val href = image.path
                 val coverProperty = if (image.isCover) """ properties="cover-image"""" else ""
                 manifest.append("""<item id="$itemId" href="$href" media-type="image/jpeg"$coverProperty/>""")
                 imageMarkup.append(
@@ -819,6 +819,18 @@ private fun validateReflowableEpub(file: File, pageCount: Int) {
         val opf = zip.getInputStream(zip.getEntry("OEBPS/content.opf")).bufferedReader().use { it.readText() }
         require(opf.contains("version=\"3.0\"") && opf.contains("reflowable")) { "O arquivo não declara EPUB3 refluível." }
         repeat(pageCount) { require("OEBPS/page${it + 1}.xhtml" in names) { "Página textual ausente no EPUB." } }
+        val pageEntries = names.filter { it.startsWith("OEBPS/page") && it.endsWith(".xhtml") }
+        pageEntries.forEach { pagePath ->
+            val pageXhtml = zip.getInputStream(zip.getEntry(pagePath)).bufferedReader().use { it.readText() }
+            Regex("""(?:src|href)="([^"]+)"""").findAll(pageXhtml).forEach { match ->
+                val resource = match.groupValues[1]
+                if (resource.startsWith("images/")) {
+                    require("OEBPS/$resource" in names) {
+                        "Imagem referenciada mas ausente no EPUB: $resource"
+                    }
+                }
+            }
+        }
     }
 }
 
