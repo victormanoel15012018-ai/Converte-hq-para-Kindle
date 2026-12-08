@@ -98,7 +98,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
     var maxPartSizeMb by remember { mutableIntStateOf(preferences.getInt("max_part_size_mb", 190).let { if (it == 180) 190 else it }) }
     var selectedComics by remember { mutableStateOf<List<SelectedComic>>(emptyList()) }
     var pendingEpubs by remember { mutableStateOf<List<PendingEpub>>(emptyList()) }
-    var status by remember { mutableStateOf("Selecione arquivos CBZ ou CBR para começar.") }
+    var status by remember { mutableStateOf("Selecione arquivos CBZ, CBR ou PDF para começar.") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -115,8 +115,8 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             }
             val unsupported = selectedComics.filterNot { isSupportedInput(it.originalName) }
             status = if (unsupported.isEmpty()) {
-                "${selectedComics.size} arquivo(s) de HQ selecionado(s)."
-            } else "Formato não suportado: ${unsupported.joinToString { it.originalName }}. Para este aplicativo, utilize arquivos CBZ ou CBR."
+                "${selectedComics.size} arquivo(s) selecionado(s) para conversão."
+            } else "Formato não suportado: ${unsupported.joinToString { it.originalName }}. Utilize CBZ, CBR ou PDF."
         }
     }
 
@@ -226,7 +226,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("SUA OFICINA DE CONVERSÃO", color = Wine, fontSize = 11.sp, letterSpacing = 1.4.sp)
                 Text("Prepare seus arquivos para o Kindle.", color = Ink, fontSize = 21.sp)
-                Text("CBZ / CBR  →  EPUB3 FIXED LAYOUT PARA KINDLE", color = InkSoft, fontSize = 10.sp, letterSpacing = 0.5.sp)
+                Text("CBZ / CBR / PDF  →  EPUB3 FIXED LAYOUT PARA KINDLE", color = InkSoft, fontSize = 10.sp, letterSpacing = 0.5.sp)
             }
 
             Surface(
@@ -250,7 +250,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                     ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(if (selectedComics.isEmpty()) "▧  Nenhum arquivo adicionado" else "▧  ${selectedComics.size} arquivo(s) na seleção", color = Ink, fontSize = 14.sp)
-                            Text("Adicione uma ou várias HQs nos formatos CBZ ou CBR.", color = InkSoft, fontSize = 11.sp)
+                            Text("Adicione HQs em CBZ, CBR ou PDF para conversão em lote.", color = InkSoft, fontSize = 11.sp)
                         }
                     }
                     Button(
@@ -412,10 +412,13 @@ private data class SelectedComic(val uri: Uri, val originalName: String, val tit
 private data class PendingEpub(val file: File, val title: String, val partNumber: Int, val totalParts: Int)
 
 private fun isSupportedInput(name: String): Boolean =
-    name.substringAfterLast(".", "").lowercase(Locale.ROOT) in setOf("cbz", "cbr")
+    name.substringAfterLast(".", "").lowercase(Locale.ROOT) in setOf("cbz", "cbr", "pdf")
 
-private fun inputType(name: String): String =
-    if (name.substringAfterLast(".", "").lowercase(Locale.ROOT) in setOf("cbz", "cbr")) "HQ" else "Arquivo"
+private fun inputType(name: String): String = when (name.substringAfterLast(".", "").lowercase(Locale.ROOT)) {
+    "pdf" -> "PDF"
+    "cbz", "cbr" -> "HQ"
+    else -> "Arquivo"
+}
 
 private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
     val cursor = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
