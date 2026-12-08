@@ -91,7 +91,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
     var maxPartSizeMb by remember { mutableIntStateOf(preferences.getInt("max_part_size_mb", 190).let { if (it == 180) 190 else it }) }
     var selectedComics by remember { mutableStateOf<List<SelectedComic>>(emptyList()) }
     var pendingEpubs by remember { mutableStateOf<List<PendingEpub>>(emptyList()) }
-    var status by remember { mutableStateOf("Selecione uma HQ em formato CBZ, CBR ou PDF para começar.") }
+    var status by remember { mutableStateOf("Selecione arquivos CBZ, CBR, PDF ou EPUB para começar.") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
