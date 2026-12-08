@@ -614,6 +614,26 @@ private fun convertCbrToEpubParts(input: InputStream, originalName: String, temp
     }
 }
 
+private fun isComicImage(name: String): Boolean =
+    name.substringAfterLast(".", "").lowercase(Locale.ROOT) in
+        setOf("jpg", "jpeg", "png", "webp", "gif")
+
+private fun detectImageMediaType(file: File): String = when (file.extension.lowercase(Locale.ROOT)) {
+    "jpg", "jpeg" -> "image/jpeg"
+    "png" -> "image/png"
+    "webp" -> "image/webp"
+    "gif" -> "image/gif"
+    else -> error("Formato de imagem não reconhecido.")
+}
+
+private data class PdfTextLine(
+    val text: String,
+    val left: Float,
+    val top: Float,
+    val fontSize: Float,
+    val fontName: String
+)
+
 private data class ExtractedPdfImage(
     val file: File, val path: String, val left: Float, val top: Float,
     val width: Float, val height: Float, val isCover: Boolean = false
