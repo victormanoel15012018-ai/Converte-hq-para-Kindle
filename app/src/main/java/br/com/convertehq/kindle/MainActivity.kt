@@ -2,16 +2,21 @@ package br.com.convertehq.kindle
 
 import android.content.ContentResolver
 import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.PointF
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.net.Uri
 import com.github.junrar.Archive
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.contentstream.PDFGraphicsStreamEngine
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDDocument
-import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
-import com.tom_roush.pdfbox.pdmodel.graphics.PDXObject
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImage
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -594,22 +599,94 @@ private fun detectImageMediaType(file: File): String = when (file.extension.lowe
     else -> error("Formato de imagem não reconhecido.")
 }
 
+private data class PdfTextLine(val text: String, val left: Float, val top: Float, val fontSize: Float, val fontName: String)
+
 private data class ExtractedPdfImage(
-    val file: File,
-    val path: String,
-    val isCover: Boolean = false
+    val file: File, val path: String, val left: Float, val top: Float,
+    val width: Float, val height: Float, val isCover: Boolean = false
 )
 
 private data class ExtractedPdfPage(
-    val number: Int,
-    val text: String,
-    val images: List<ExtractedPdfImage> = emptyList()
+    val number: Int, val width: Float, val height: Float,
+    val textLines: List<PdfTextLine>, val images: List<ExtractedPdfImage> = emptyList()
 )
 
+private class PositionedPdfTextStripper : PDFTextStripper() {
+    val positionedLines = mutableListOf<PdfTextLine>()
+
+    override fun writeString(text: String, textPositions: MutableList<TextPosition>) {
+        val first = textPositions.firstOrNull() ?: return
+        if (text.isBlank()) return
+        positionedLines.add(
+            PdfTextLine(
+                text.replace("\u0000", ""),
+                first.xDirAdj,
+                (first.yDirAdj - first.heightDir).coerceAtLeast(0f),
+                first.fontSizeInPt.coerceIn(4f, 72f),
+                first.font?.name.orEmpty()
+            )
+        )
+    }
+}
+
+private class PdfPageImageExtractor(
+    private val sourcePage: PDPage, private val tempDir: File, private val pageNumber: Int
+) : PDFGraphicsStreamEngine(sourcePage) {
+    val extracted = mutableListOf<ExtractedPdfImage>()
+
+    fun extract(): List<ExtractedPdfImage> {
+        processPage(sourcePage)
+        return extracted
+    }
+
+    override fun drawImage(pdImage: PDImage) {
+        val matrix = graphicsState.currentTransformationMatrix
+        val scaleX = matrix.scalingFactorX
+        val scaleY = matrix.scalingFactorY
+        val width = kotlin.math.abs(scaleX)
+        val height = kotlin.math.abs(scaleY)
+        if (width < 1f || height < 1f) return
+        val left = if (scaleX < 0f) matrix.translateX - width else matrix.translateX
+        val bottom = if (scaleY < 0f) matrix.translateY - height else matrix.translateY
+        val top = (sourcePage.mediaBox.height - bottom - height).coerceAtLeast(0f)
+        val bitmap = pdImage.image ?: return
+        val imageFile = File.createTempFile("pdf-image-$pageNumber-", ".jpg", tempDir)
+        try {
+            FileOutputStream(imageFile).use { out ->
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
+                    "Não foi possível extrair uma imagem da página $pageNumber."
+                }
+            }
+            extracted.add(
+                ExtractedPdfImage(
+                    imageFile,
+                    "images/page$pageNumber-image${extracted.size + 1}.jpg",
+                    left.coerceAtLeast(0f), top, width, height
+                )
+            )
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    override fun appendRectangle(p0: PointF, p1: PointF, p2: PointF, p3: PointF) {}
+    override fun clip(windingRule: Path.FillType) {}
+    override fun moveTo(x: Float, y: Float) {}
+    override fun lineTo(x: Float, y: Float) {}
+    override fun curveTo(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) {}
+    override fun getCurrentPoint(): PointF = PointF(0f, 0f)
+    override fun closePath() {}
+    override fun endPath() {}
+    override fun strokePath() {}
+    override fun fillPath(windingRule: Path.FillType) {}
+    override fun fillAndStrokePath(windingRule: Path.FillType) {}
+    override fun shadingFill(shadingName: COSName) {}
+}
+
+private fun pdfCssNumber(value: Float): String = String.format(Locale.US, "%.2f", value)
+
 private fun convertPdfToEpubParts(
-    input: InputStream,
-    originalName: String,
-    tempDir: File,
+    input: InputStream, originalName: String, tempDir: File,
     maxPartBytes: Long = 190L * 1024L * 1024L
 ): List<File> {
     val source = File.createTempFile("hq-source-", ".pdf", tempDir)
@@ -619,54 +696,39 @@ private fun convertPdfToEpubParts(
         FileOutputStream(source).use { target -> input.copyTo(target) }
         val extractedPages = mutableListOf<ExtractedPdfPage>()
         PDDocument.load(source).use { document ->
-            require(!document.isEncrypted) {
-                "Este PDF está protegido por senha e não pode ser convertido."
-            }
+            require(!document.isEncrypted) { "Este PDF está protegido por senha e não pode ser convertido." }
             require(document.numberOfPages > 0) { "O PDF não contém páginas." }
             for (pageIndex in 0 until document.numberOfPages) {
                 val page = document.getPage(pageIndex)
-                val stripper = PDFTextStripper().apply {
+                val pageNumber = pageIndex + 1
+                val stripper = PositionedPdfTextStripper().apply {
                     sortByPosition = true
-                    startPage = pageIndex + 1
-                    endPage = pageIndex + 1
+                    startPage = pageNumber
+                    endPage = pageNumber
                 }
-                val text = stripper.getText(document).replace("\\u0000", "").trim()
-                val pageImages = mutableListOf<ExtractedPdfImage>()
+                val extractedText = stripper.getText(document).replace("\u0000", "").trim()
 
-                // A primeira página é preservada como capa visual completa.
-                // O restante do livro continua em texto selecionável.
-                if (pageIndex > 0) {
-                    val resources = page.resources
-                    resources?.xObjectNames?.forEach { name ->
-                        val xObject: PDXObject? = resources.getXObject(name)
-                        if (xObject is PDImageXObject) {
-                            val bitmap = xObject.image
-                            val imageFile = File.createTempFile("pdf-image-", ".jpg", tempDir)
-                            try {
-                                FileOutputStream(imageFile).use { out ->
-                                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
-                                        "Não foi possível extrair uma imagem da página ${pageIndex + 1}."
-                                    }
-                                }
-                                pageImages.add(
-                                    ExtractedPdfImage(
-                                        imageFile,
-                                        "images/page${pageIndex + 1}-image${pageImages.size + 1}.jpg"
-                                    )
-                                )
-                                extractedImages.add(imageFile)
-                            } finally {
-                                bitmap.recycle()
-                            }
-                        }
+                // Descarta somente a página técnica de divulgação identificada no PDF de referência.
+                val creditPage = extractedText.contains("dLivros", true) &&
+                    extractedText.contains("Converted by convertEPub", true) && extractedText.length < 250
+                if (creditPage) continue
+
+                val pageImages = if (pageIndex == 0) emptyList() else {
+                    PdfPageImageExtractor(page, tempDir, pageNumber).extract().also { images ->
+                        extractedImages.addAll(images.map { it.file })
                     }
                 }
-                extractedPages.add(ExtractedPdfPage(pageIndex + 1, text, pageImages))
+                extractedPages.add(
+                    ExtractedPdfPage(
+                        pageNumber, page.mediaBox.width, page.mediaBox.height,
+                        stripper.positionedLines.toList(), pageImages
+                    )
+                )
             }
         }
+        require(extractedPages.isNotEmpty()) { "Não foi possível identificar páginas válidas no PDF." }
 
-        // Renderiza somente a primeira página para preservar a capa original.
-        // As páginas seguintes não são rasterizadas: texto e imagens são separados.
+        // Preserva a capa original em alta resolução; as demais páginas não são rasterizadas.
         val coverFile = File.createTempFile("pdf-cover-", ".jpg", tempDir)
         ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
             PdfRenderer(descriptor).use { renderer ->
@@ -683,7 +745,7 @@ private fun convertPdfToEpubParts(
                     try {
                         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                         FileOutputStream(coverFile).use { out ->
-                            check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
+                            check(bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
                                 "Não foi possível preservar a capa do PDF."
                             }
                         }
@@ -694,11 +756,17 @@ private fun convertPdfToEpubParts(
             }
         }
         extractedImages.add(coverFile)
-        extractedPages[0] = extractedPages[0].copy(
-            images = listOf(ExtractedPdfImage(coverFile, "images/cover.jpg", isCover = true))
+        val firstPage = extractedPages.first()
+        extractedPages[0] = firstPage.copy(
+            images = listOf(
+                ExtractedPdfImage(
+                    coverFile, "images/cover.jpg", 0f, 0f,
+                    firstPage.width, firstPage.height, true
+                )
+            )
         )
 
-        val totalCharacters = extractedPages.sumOf { it.text.length }
+        val totalCharacters = extractedPages.sumOf { page -> page.textLines.sumOf { it.text.length } }
         val minimumText = maxOf(200, extractedPages.size * 20)
         require(totalCharacters >= minimumText) {
             "Este PDF não contém texto selecionável suficiente para uma conversão textual ($totalCharacters caracteres extraídos). Ele pode ser digitalizado como imagem. A conversão por OCR ainda não está disponível."
@@ -708,8 +776,8 @@ private fun convertPdfToEpubParts(
         var current = mutableListOf<ExtractedPdfPage>()
         var currentBytes = 0L
         extractedPages.forEach { page ->
-            val estimate = page.text.toByteArray(Charsets.UTF_8).size.toLong() + 512L +
-                page.images.sumOf { it.file.length() }
+            val estimate = page.textLines.sumOf { it.text.toByteArray(Charsets.UTF_8).size.toLong() + 180L } +
+                512L + page.images.sumOf { it.file.length() }
             if (current.isNotEmpty() && currentBytes + estimate > maxPartBytes) {
                 groups.add(current)
                 current = mutableListOf()
@@ -722,12 +790,11 @@ private fun convertPdfToEpubParts(
 
         val baseTitle = originalName.substringBeforeLast(".", originalName)
         groups.forEachIndexed { groupIndex, group ->
-            val title = if (groups.size == 1) baseTitle
-                else "$baseTitle - Parte ${groupIndex + 1} de ${groups.size}"
+            val title = if (groups.size == 1) baseTitle else "$baseTitle - Parte ${groupIndex + 1} de ${groups.size}"
             val output = File.createTempFile("hq-converted-", ".epub", tempDir)
             outputs.add(output)
-            writeReflowablePdfEpub(group, title, output)
-            validateReflowableEpub(output, group.size)
+            writeFixedLayoutPdfEpub(group, title, output)
+            validateFixedLayoutPdfEpub(output, group.size)
         }
         return outputs
     } catch (e: Exception) {
@@ -739,7 +806,7 @@ private fun convertPdfToEpubParts(
     }
 }
 
-private fun writeReflowablePdfEpub(pages: List<ExtractedPdfPage>, title: String, output: File) {
+private fun writeFixedLayoutPdfEpub(pages: List<ExtractedPdfPage>, title: String, output: File) {
     ZipOutputStream(FileOutputStream(output)).use { epub ->
         fun add(path: String, value: String, stored: Boolean = false) {
             val data = value.toByteArray(Charsets.UTF_8)
@@ -761,14 +828,11 @@ private fun writeReflowablePdfEpub(pages: List<ExtractedPdfPage>, title: String,
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
 <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""")
         add("OEBPS/styles/book.css", """
-body{font-family:serif;line-height:1.55;margin:5%;color:#222}
-h1{font-size:1.5em;margin:0 0 1em}
-.page{margin:0 0 2em;break-after:page}
-.page-label{font-size:.75em;color:#777;border-bottom:1px solid #bbb;padding-bottom:.4em}
-.content{white-space:pre-wrap;overflow-wrap:anywhere}
-figure{margin:1em 0;text-align:center}
-figure img{max-width:100%;height:auto;object-fit:contain}
-.cover img{width:100%;max-height:90vh}
+html,body{margin:0;padding:0;background:#fff}
+body{font-family:serif;color:#111}
+.page{position:relative;overflow:hidden;margin:0;padding:0;background:#fff}
+.pdf-image{position:absolute;display:block;max-width:none;object-fit:fill}
+.pdf-line{position:absolute;display:block;margin:0;padding:0;white-space:pre;line-height:1;font-family:serif;color:#111}
 """.trimIndent())
         val manifest = StringBuilder("""<item id="css" href="styles/book.css" media-type="text/css"/>""")
         val spine = StringBuilder()
@@ -778,7 +842,7 @@ figure img{max-width:100%;height:auto;object-fit:contain}
             val id = index + 1
             manifest.append("""<item id="page$id" href="page$id.xhtml" media-type="application/xhtml+xml"/>""")
             spine.append("""<itemref idref="page$id"/>""")
-            nav.append("""<li><a href="page$id.xhtml">Página ${page.number}</a></li>""")
+            nav.append("""<li><a href="page$id.xhtml">Página original ${page.number}</a></li>""")
             val imageMarkup = StringBuilder()
             page.images.forEach { image ->
                 imageIndex++
@@ -787,47 +851,56 @@ figure img{max-width:100%;height:auto;object-fit:contain}
                 val coverProperty = if (image.isCover) """ properties="cover-image"""" else ""
                 manifest.append("""<item id="$itemId" href="$href" media-type="image/jpeg"$coverProperty/>""")
                 imageMarkup.append(
-                    """<figure class="${if (image.isCover) "cover" else "illustration"}"><img src="$href" alt="${if (image.isCover) "Capa original do documento" else "Imagem extraída do PDF"}"/></figure>"""
+                    """<img class="pdf-image" src="$href" alt="${if (image.isCover) "Capa original do documento" else "Imagem original do PDF"}" style="left:${pdfCssNumber(image.left)}pt;top:${pdfCssNumber(image.top)}pt;width:${pdfCssNumber(image.width)}pt;height:${pdfCssNumber(image.height)}pt;"/>"""
                 )
+                addFile("OEBPS/$href", image.file)
             }
-            page.images.forEach { image -> addFile("OEBPS/${image.path}", image.file) }
-            val safeText = xmlEscape(page.text)
-            val body = safeText.split("\n").joinToString("<br/>")
+            val textMarkup = page.textLines.joinToString("") { line ->
+                val bold = if (line.fontName.contains("Bold", true)) "font-weight:bold;" else ""
+                val italic = if (line.fontName.contains("Italic", true) || line.fontName.contains("Oblique", true)) "font-style:italic;" else ""
+                """<span class="pdf-line" style="left:${pdfCssNumber(line.left)}pt;top:${pdfCssNumber(line.top)}pt;font-size:${pdfCssNumber(line.fontSize)}pt;$bold$italic">${xmlEscape(line.text)}</span>"""
+            }
             add("OEBPS/page$id.xhtml", """<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="pt-BR">
-<head><title>${xmlEscape(title)} - Página ${page.number}</title><link rel="stylesheet" type="text/css" href="styles/book.css"/></head>
-<body><section class="page">$imageMarkup<h1>${xmlEscape(title)}</h1><div class="page-label">Página original ${page.number}</div><p class="content">$body</p></section></body></html>""")
+<head>
+<title>${xmlEscape(title)} - Página original ${page.number}</title>
+<meta name="viewport" content="width=${pdfCssNumber(page.width)},height=${pdfCssNumber(page.height)}"/>
+<link rel="stylesheet" type="text/css" href="styles/book.css"/>
+</head>
+<body><div class="page" style="width:${pdfCssNumber(page.width)}pt;height:${pdfCssNumber(page.height)}pt;">$imageMarkup$textMarkup</div></body>
+</html>""")
         }
+        val first = pages.first()
         add("OEBPS/nav.xhtml", """<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
 <head><title>Sumário</title></head><body><nav epub:type="toc" id="toc"><h1>Sumário</h1><ol>$nav</ol></nav></body></html>""")
         add("OEBPS/content.opf", """<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid" xml:lang="pt-BR">
-<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">urn:uuid:${java.util.UUID.randomUUID()}</dc:identifier><dc:title>${xmlEscape(title)}</dc:title><dc:language>pt-BR</dc:language><meta property="dcterms:modified">${java.time.Instant.now().toString().substring(0,19)}Z</meta><meta property="rendition:layout">reflowable</meta></metadata>
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">urn:uuid:${java.util.UUID.randomUUID()}</dc:identifier><dc:title>${xmlEscape(title)}</dc:title><dc:language>pt-BR</dc:language><meta property="dcterms:modified">${java.time.Instant.now().toString().substring(0,19)}Z</meta><meta property="rendition:layout">pre-paginated</meta><meta property="rendition:orientation">portrait</meta><meta property="rendition:spread">none</meta><meta property="rendition:viewport">width=${pdfCssNumber(first.width)},height=${pdfCssNumber(first.height)}</meta></metadata>
 <manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>$manifest</manifest>
-<spine>$spine</spine></package>""")
+<spine page-progression-direction="ltr">$spine</spine></package>""")
     }
 }
 
-private fun validateReflowableEpub(file: File, pageCount: Int) {
-    require(file.isFile && file.length() > 0L) { "O EPUB refluível gerado está vazio." }
+private fun validateFixedLayoutPdfEpub(file: File, pageCount: Int) {
+    require(file.isFile && file.length() > 0L) { "O EPUB de layout fixo gerado está vazio." }
     ZipFile(file).use { zip ->
         val names = zip.entries().asSequence().map { it.name }.toSet()
         require("mimetype" in names && "META-INF/container.xml" in names && "OEBPS/content.opf" in names && "OEBPS/nav.xhtml" in names) {
             "Estrutura EPUB3 incompleta."
         }
         val opf = zip.getInputStream(zip.getEntry("OEBPS/content.opf")).bufferedReader().use { it.readText() }
-        require(opf.contains("version=\"3.0\"") && opf.contains("reflowable")) { "O arquivo não declara EPUB3 refluível." }
-        repeat(pageCount) { require("OEBPS/page${it + 1}.xhtml" in names) { "Página textual ausente no EPUB." } }
+        require(opf.contains("version=\"3.0\"") && opf.contains("pre-paginated")) {
+            "O arquivo não declara EPUB3 de layout fixo."
+        }
+        repeat(pageCount) { require("OEBPS/page${it + 1}.xhtml" in names) { "Página ausente no EPUB." } }
         val pageEntries = names.filter { it.startsWith("OEBPS/page") && it.endsWith(".xhtml") }
         pageEntries.forEach { pagePath ->
             val pageXhtml = zip.getInputStream(zip.getEntry(pagePath)).bufferedReader().use { it.readText() }
             Regex("""(?:src|href)="([^"]+)"""").findAll(pageXhtml).forEach { match ->
                 val resource = match.groupValues[1]
                 if (resource.startsWith("images/")) {
-                    require("OEBPS/$resource" in names) {
-                        "Imagem referenciada mas ausente no EPUB: $resource"
-                    }
+                    require("OEBPS/$resource" in names) { "Imagem referenciada mas ausente no EPUB: $resource" }
                 }
             }
         }
