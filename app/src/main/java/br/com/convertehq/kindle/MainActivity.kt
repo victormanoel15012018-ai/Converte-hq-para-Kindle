@@ -2,6 +2,10 @@ package br.com.convertehq.kindle
 
 import android.content.ContentResolver
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.pdf.PdfRenderer
@@ -434,61 +438,115 @@ private data class ComicPage(
     val localFile: File? = null
 )
 
-private fun convertCbzToEpubParts(
-    input: InputStream,
-    originalName: String,
-    tempDir: File,
-    maxPartBytes: Long = 180L * 1024L * 1024L
-): List<File> {
+private fun <T> balancedPartition(items: List<T>, maxContentBytes: Long, sizeOf: (T) -> Long): List<List<T>> {
+    require(items.isNotEmpty()) { "Não há páginas para dividir." }
+    val sizes = items.map { sizeOf(it).coerceAtLeast(1L) }
+    val total = sizes.sum()
+    val limit = maxContentBytes.coerceAtLeast(1L)
+    val count = kotlin.math.ceil(total.toDouble() / limit.toDouble()).toInt().coerceAtLeast(1).coerceAtMost(items.size)
+    if (count == 1) return listOf(items)
+    val result = mutableListOf<List<T>>()
+    var start = 0
+    var remaining = total
+    for (part in 0 until count) {
+        val leftParts = count - part
+        if (leftParts == 1) { result.add(items.subList(start, items.size)); break }
+        val target = remaining.toDouble() / leftParts.toDouble()
+        var end = start
+        var bytes = 0L
+        while (end < items.size) {
+            val next = sizes[end]
+            val after = items.size - end - 1
+            if (end > start && bytes + next > limit) break
+            if (end > start && bytes >= target && after >= leftParts - 1) break
+            if (after < leftParts - 1) break
+            bytes += next
+            end++
+            if (bytes >= target && items.size - end >= leftParts - 1) break
+        }
+        if (end == start) { bytes = sizes[end]; end++ }
+        result.add(items.subList(start, end))
+        start = end
+        remaining -= bytes
+    }
+    if (start < items.size) result.add(items.subList(start, items.size))
+    return result
+}
+
+private fun createNumberedCover(source: File, partNumber: Int, totalParts: Int, tempDir: File): File {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(source.absolutePath, bounds)
+    var sample = 1
+    while ((bounds.outWidth / sample).toLong() * (bounds.outHeight / sample).toLong() > 16_000_000L) sample *= 2
+    val bitmap = BitmapFactory.decodeFile(source.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        ?: error("Não foi possível preparar a capa original.")
+    val output = File.createTempFile("hq-numbered-cover-", ".jpg", tempDir)
+    try {
+        val canvas = Canvas(bitmap)
+        val bandHeight = (bitmap.height * 0.115f).coerceAtLeast(72f)
+        val top = bitmap.height - bandHeight
+        val background = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(218, 25, 20, 18) }
+        canvas.drawRect(0f, top, bitmap.width.toFloat(), bitmap.height.toFloat(), background)
+        val accent = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(210, 166, 83) }
+        canvas.drawRect(0f, top, (bitmap.width * 0.018f).coerceAtLeast(8f), bitmap.height.toFloat(), accent)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            textSize = (bandHeight * 0.43f).coerceAtLeast(28f)
+            setShadowLayer(3f, 1f, 2f, android.graphics.Color.BLACK)
+        }
+        canvas.drawText("PARTE " + partNumber + " DE " + totalParts, bitmap.width * 0.055f, top + bandHeight * 0.64f, paint)
+        FileOutputStream(output).use { stream ->
+            check(bitmap.compress(Bitmap.CompressFormat.JPEG, 97, stream)) { "Não foi possível gravar a capa numerada." }
+        }
+        return output
+    } catch (e: Exception) {
+        output.delete()
+        throw e
+    } finally { bitmap.recycle() }
+}
+
+private fun convertCbzToEpubParts(input: InputStream, originalName: String, tempDir: File, maxPartBytes: Long = 190L * 1024L * 1024L): List<File> {
     val source = File.createTempFile("hq-source-", ".cbz", tempDir)
     val outputs = mutableListOf<File>()
+    val covers = mutableListOf<File>()
+    var coverSource: File? = null
     try {
-        FileOutputStream(source).use { target -> input.copyTo(target) }
+        FileOutputStream(source).use { input.copyTo(it) }
         ZipFile(source).use { archive ->
-            val pages = archive.entries().asSequence()
-                .filter { !it.isDirectory }
-                .mapNotNull { entry ->
-                    val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    val media = when (ext) {
-                        "jpg", "jpeg" -> "image/jpeg"
-                        "png" -> "image/png"
-                        "webp" -> "image/webp"
-                        "gif" -> "image/gif"
-                        else -> null
-                    } ?: return@mapNotNull null
-                    ComicPage(entry.name, media, "")
-                }
-                .sortedWith(compareByNatural { it.entryName })
-                .toList()
+            val pages = archive.entries().asSequence().filter { !it.isDirectory }.mapNotNull { entry ->
+                val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                val media = when (ext) {
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "png" -> "image/png"
+                    "webp" -> "image/webp"
+                    "gif" -> "image/gif"
+                    else -> null
+                } ?: return@mapNotNull null
+                ComicPage(entry.name, media, "")
+            }.sortedWith(compareByNatural { it.entryName }).toList()
             require(pages.isNotEmpty()) { "O CBZ não contém imagens reconhecidas." }
-
-            val groups = mutableListOf<MutableList<ComicPage>>()
-            var current = mutableListOf<ComicPage>()
-            var currentBytes = 0L
-            pages.forEach { page ->
-                val size = archive.getEntry(page.entryName)?.size?.coerceAtLeast(0L) ?: 0L
-                if (current.isNotEmpty() && currentBytes + size > maxPartBytes) {
-                    groups.add(current)
-                    current = mutableListOf()
-                    currentBytes = 0L
-                }
-                current.add(page)
-                currentBytes += size
+            val first = archive.getEntry(pages.first().entryName)!!
+            coverSource = File.createTempFile("hq-cover-source-", ".img", tempDir)
+            archive.getInputStream(first).use { sourceStream -> FileOutputStream(coverSource!!).use { sourceStream.copyTo(it) } }
+            val groups = balancedPartition(pages, (maxPartBytes - first.size.coerceAtLeast(0L)).coerceAtLeast(1L)) {
+                archive.getEntry(it.entryName)?.size?.coerceAtLeast(0L) ?: 0L
             }
-            if (current.isNotEmpty()) groups.add(current)
-
-            val baseTitle = originalName.substringBeforeLast('.', originalName)
+            val base = originalName.substringBeforeLast('.', originalName)
             groups.forEachIndexed { groupIndex, group ->
-                val partNumber = groupIndex + 1
-                val partTitle = if (groups.size == 1) baseTitle
-                    else "$baseTitle - Parte $partNumber de ${groups.size}"
-                val prepared = group.mapIndexed { index, page ->
+                val part = groupIndex + 1
+                val title = if (groups.size == 1) base else base + " - Parte " + part + " de " + groups.size
+                val cover = createNumberedCover(coverSource!!, part, groups.size, tempDir)
+                covers.add(cover)
+                val prepared = mutableListOf(ComicPage("numbered-cover", "image/jpeg", "images/page1.jpg", cover))
+                val story = if (groupIndex == 0) group.drop(1) else group
+                story.forEachIndexed { index, page ->
                     val ext = page.entryName.substringAfterLast('.', "jpg").lowercase(Locale.ROOT)
-                    page.copy(imagePath = "images/page${index + 1}.$ext")
+                    prepared.add(page.copy(imagePath = "images/page" + (index + 2) + "." + ext))
                 }
                 val output = File.createTempFile("hq-converted-", ".epub", tempDir)
                 outputs.add(output)
-                writeEpubPart(archive, prepared, partTitle, output)
+                writeEpubPart(archive, prepared, title, output)
                 validateEpubArchive(output, prepared)
             }
         }
@@ -497,75 +555,47 @@ private fun convertCbzToEpubParts(
         outputs.forEach { it.delete() }
         throw e
     } finally {
+        covers.forEach { it.delete() }
+        coverSource?.delete()
         source.delete()
     }
 }
 
-private fun convertCbrToEpubParts(
-    input: InputStream,
-    originalName: String,
-    tempDir: File,
-    maxPartBytes: Long = 180L * 1024L * 1024L
-): List<File> {
+private fun convertCbrToEpubParts(input: InputStream, originalName: String, tempDir: File, maxPartBytes: Long = 190L * 1024L * 1024L): List<File> {
     val source = File.createTempFile("hq-source-", ".cbr", tempDir)
-    val extractedPages = mutableListOf<File>()
+    val pages = mutableListOf<File>()
+    val covers = mutableListOf<File>()
     val outputs = mutableListOf<File>()
     try {
-        FileOutputStream(source).use { target -> input.copyTo(target) }
+        FileOutputStream(source).use { input.copyTo(it) }
         Archive(source).use { archive ->
-            require(!archive.hasBrokenHeaders()) {
-                "O arquivo CBR possui cabeçalhos danificados ou incompatíveis."
-            }
-            val imageHeaders = archive.fileHeaders
-                .filter { !it.isDirectory && isComicImage(it.fileName) }
+            require(!archive.hasBrokenHeaders()) { "O arquivo CBR possui cabeçalhos danificados ou incompatíveis." }
+            val headers = archive.fileHeaders.filter { !it.isDirectory && isComicImage(it.fileName) }
                 .sortedWith(Comparator { a, b -> naturalCompare(a.fileName, b.fileName) })
-            require(imageHeaders.isNotEmpty()) { "O CBR não contém imagens reconhecidas." }
-            require(imageHeaders.none { it.isEncrypted }) {
-                "Este CBR contém páginas protegidas por senha. Arquivos criptografados ainda não são aceitos."
-            }
-
-            imageHeaders.forEachIndexed { index, header ->
-                val extension = header.fileName.substringAfterLast('.', "jpg").lowercase(Locale.ROOT)
-                val pageFile = File.createTempFile("hq-page-", ".$extension", tempDir)
+            require(headers.isNotEmpty()) { "O CBR não contém imagens reconhecidas." }
+            require(headers.none { it.isEncrypted }) { "Este CBR contém páginas protegidas por senha. Arquivos criptografados ainda não são aceitos." }
+            headers.forEachIndexed { index, header ->
+                val ext = header.fileName.substringAfterLast('.', "jpg").lowercase(Locale.ROOT)
+                val file = File.createTempFile("hq-page-", "." + ext, tempDir)
                 try {
-                    FileOutputStream(pageFile).use { output -> archive.extractFile(header, output) }
-                    require(pageFile.length() > 0L) {
-                        "Não foi possível extrair a página ${index + 1} do CBR."
-                    }
-                    extractedPages.add(pageFile)
-                } catch (e: Exception) {
-                    pageFile.delete()
-                    throw e
-                }
+                    FileOutputStream(file).use { archive.extractFile(header, it) }
+                    require(file.length() > 0L) { "Não foi possível extrair a página " + (index + 1) + " do CBR." }
+                    pages.add(file)
+                } catch (e: Exception) { file.delete(); throw e }
             }
         }
-
-        val groups = mutableListOf<MutableList<File>>()
-        var current = mutableListOf<File>()
-        var currentBytes = 0L
-        extractedPages.forEach { pageFile ->
-            val size = pageFile.length()
-            if (current.isNotEmpty() && currentBytes + size > maxPartBytes) {
-                groups.add(current)
-                current = mutableListOf()
-                currentBytes = 0L
-            }
-            current.add(pageFile)
-            currentBytes += size
-        }
-        if (current.isNotEmpty()) groups.add(current)
-
-        val baseTitle = originalName.substringBeforeLast(".", originalName)
+        val coverSource = pages.first()
+        val groups = balancedPartition(pages, (maxPartBytes - coverSource.length()).coerceAtLeast(1L)) { it.length() }
+        val base = originalName.substringBeforeLast(".", originalName)
         groups.forEachIndexed { groupIndex, group ->
-            val title = if (groups.size == 1) baseTitle
-                else "$baseTitle - Parte ${groupIndex + 1} de ${groups.size}"
-            val prepared = group.mapIndexed { index, file ->
-                ComicPage(
-                    entryName = file.name,
-                    mediaType = detectImageMediaType(file),
-                    imagePath = "images/page${index + 1}.${file.extension}",
-                    localFile = file
-                )
+            val part = groupIndex + 1
+            val title = if (groups.size == 1) base else base + " - Parte " + part + " de " + groups.size
+            val cover = createNumberedCover(coverSource, part, groups.size, tempDir)
+            covers.add(cover)
+            val prepared = mutableListOf(ComicPage("numbered-cover", "image/jpeg", "images/page1.jpg", cover))
+            val story = if (groupIndex == 0) group.drop(1) else group
+            story.forEachIndexed { index, file ->
+                prepared.add(ComicPage(file.name, detectImageMediaType(file), "images/page" + (index + 2) + "." + file.extension, file))
             }
             val output = File.createTempFile("hq-converted-", ".epub", tempDir)
             outputs.add(output)
@@ -577,24 +607,11 @@ private fun convertCbrToEpubParts(
         outputs.forEach { it.delete() }
         throw e
     } finally {
-        extractedPages.forEach { it.delete() }
+        covers.forEach { it.delete() }
+        pages.forEach { it.delete() }
         source.delete()
     }
 }
-
-private fun isComicImage(name: String): Boolean =
-    name.substringAfterLast(".", "").lowercase(Locale.ROOT) in
-        setOf("jpg", "jpeg", "png", "webp", "gif")
-
-private fun detectImageMediaType(file: File): String = when (file.extension.lowercase(Locale.ROOT)) {
-    "jpg", "jpeg" -> "image/jpeg"
-    "png" -> "image/png"
-    "webp" -> "image/webp"
-    "gif" -> "image/gif"
-    else -> error("Formato de imagem não reconhecido.")
-}
-
-private data class PdfTextLine(val text: String, val left: Float, val top: Float, val fontSize: Float, val fontName: String)
 
 private data class ExtractedPdfImage(
     val file: File, val path: String, val left: Float, val top: Float,
@@ -680,123 +697,59 @@ private class PdfPageImageExtractor(
 
 private fun pdfCssNumber(value: Float): String = String.format(Locale.US, "%.2f", value)
 
-private fun convertPdfToEpubParts(
-    input: InputStream, originalName: String, tempDir: File,
-    maxPartBytes: Long = 190L * 1024L * 1024L
-): List<File> {
+private fun convertPdfToEpubParts(input: InputStream, originalName: String, tempDir: File, maxPartBytes: Long = 190L * 1024L * 1024L): List<File> {
     val source = File.createTempFile("hq-source-", ".pdf", tempDir)
+    val pages = mutableListOf<File>()
+    val covers = mutableListOf<File>()
     val outputs = mutableListOf<File>()
-    val extractedImages = mutableListOf<File>()
     try {
-        FileOutputStream(source).use { target -> input.copyTo(target) }
-        val extractedPages = mutableListOf<ExtractedPdfPage>()
-        PDDocument.load(source).use { document ->
-            require(!document.isEncrypted) { "Este PDF está protegido por senha e não pode ser convertido." }
-            require(document.numberOfPages > 0) { "O PDF não contém páginas." }
-            for (pageIndex in 0 until document.numberOfPages) {
-                val page = document.getPage(pageIndex)
-                val pageNumber = pageIndex + 1
-                val stripper = PositionedPdfTextStripper().apply {
-                    sortByPosition = true
-                    startPage = pageNumber
-                    endPage = pageNumber
-                }
-                val extractedText = stripper.getText(document).replace("\u0000", "").trim()
-
-                // Descarta somente a página técnica de divulgação identificada no PDF de referência.
-                val creditPage = extractedText.contains("dLivros", true) &&
-                    extractedText.contains("Converted by convertEPub", true) && extractedText.length < 250
-                if (creditPage) continue
-
-                val pageImages = if (pageIndex == 0) emptyList() else {
-                    PdfPageImageExtractor(page, tempDir, pageNumber).extract().also { images ->
-                        extractedImages.addAll(images.map { it.file })
-                    }
-                }
-                extractedPages.add(
-                    ExtractedPdfPage(
-                        pageNumber, page.mediaBox.width, page.mediaBox.height,
-                        stripper.positionedLines.toList(), pageImages
-                    )
-                )
-            }
-        }
-        require(extractedPages.isNotEmpty()) { "Não foi possível identificar páginas válidas no PDF." }
-
-        // Preserva a capa original em alta resolução; as demais páginas não são rasterizadas.
-        val coverFile = File.createTempFile("pdf-cover-", ".jpg", tempDir)
+        FileOutputStream(source).use { input.copyTo(it) }
         ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
             PdfRenderer(descriptor).use { renderer ->
-                renderer.openPage(0).use { page ->
-                    val scale = minOf(
-                        2.0,
-                        kotlin.math.sqrt(12_000_000.0 / (page.width.toDouble() * page.height.toDouble()))
-                    ).coerceAtLeast(0.5)
-                    val bitmap = Bitmap.createBitmap(
-                        (page.width * scale).toInt().coerceAtLeast(1),
-                        (page.height * scale).toInt().coerceAtLeast(1),
-                        Bitmap.Config.ARGB_8888
-                    )
-                    try {
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        FileOutputStream(coverFile).use { out ->
-                            check(bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)) {
-                                "Não foi possível preservar a capa do PDF."
+                require(renderer.pageCount > 0) { "O PDF não contém páginas." }
+                for (index in 0 until renderer.pageCount) {
+                    renderer.openPage(index).use { page ->
+                        val scale = minOf(2.0, kotlin.math.sqrt(18_000_000.0 / (page.width.toDouble() * page.height.toDouble()))).coerceAtLeast(0.5)
+                        val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                        val file = File.createTempFile("hq-page-", ".jpg", tempDir)
+                        try {
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            FileOutputStream(file).use { out ->
+                                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 96, out)) { "Não foi possível renderizar a página " + (index + 1) + " do PDF." }
                             }
-                        }
-                    } finally {
-                        bitmap.recycle()
+                            pages.add(file)
+                        } catch (e: Exception) { file.delete(); throw e }
+                        finally { bitmap.recycle() }
                     }
                 }
             }
         }
-        extractedImages.add(coverFile)
-        val firstPage = extractedPages.first()
-        extractedPages[0] = firstPage.copy(
-            images = listOf(
-                ExtractedPdfImage(
-                    coverFile, "images/cover.jpg", 0f, 0f,
-                    firstPage.width, firstPage.height, true
-                )
-            )
-        )
-
-        val totalCharacters = extractedPages.sumOf { page -> page.textLines.sumOf { it.text.length } }
-        val minimumText = maxOf(200, extractedPages.size * 20)
-        require(totalCharacters >= minimumText) {
-            "Este PDF não contém texto selecionável suficiente para uma conversão textual ($totalCharacters caracteres extraídos). Ele pode ser digitalizado como imagem. A conversão por OCR ainda não está disponível."
-        }
-
-        val groups = mutableListOf<MutableList<ExtractedPdfPage>>()
-        var current = mutableListOf<ExtractedPdfPage>()
-        var currentBytes = 0L
-        extractedPages.forEach { page ->
-            val estimate = page.textLines.sumOf { it.text.toByteArray(Charsets.UTF_8).size.toLong() + 180L } +
-                512L + page.images.sumOf { it.file.length() }
-            if (current.isNotEmpty() && currentBytes + estimate > maxPartBytes) {
-                groups.add(current)
-                current = mutableListOf()
-                currentBytes = 0L
-            }
-            current.add(page)
-            currentBytes += estimate
-        }
-        if (current.isNotEmpty()) groups.add(current)
-
-        val baseTitle = originalName.substringBeforeLast(".", originalName)
+        require(pages.isNotEmpty()) { "Não foi possível renderizar as páginas do PDF." }
+        val coverSource = pages.first()
+        val groups = balancedPartition(pages, (maxPartBytes - coverSource.length()).coerceAtLeast(1L)) { it.length() }
+        val base = originalName.substringBeforeLast(".", originalName)
         groups.forEachIndexed { groupIndex, group ->
-            val title = if (groups.size == 1) baseTitle else "$baseTitle - Parte ${groupIndex + 1} de ${groups.size}"
+            val part = groupIndex + 1
+            val title = if (groups.size == 1) base else base + " - Parte " + part + " de " + groups.size
+            val cover = createNumberedCover(coverSource, part, groups.size, tempDir)
+            covers.add(cover)
+            val prepared = mutableListOf(ComicPage("numbered-cover", "image/jpeg", "images/page1.jpg", cover))
+            val story = if (groupIndex == 0) group.drop(1) else group
+            story.forEachIndexed { index, file ->
+                prepared.add(ComicPage(file.name, "image/jpeg", "images/page" + (index + 2) + ".jpg", file))
+            }
             val output = File.createTempFile("hq-converted-", ".epub", tempDir)
             outputs.add(output)
-            writeFixedLayoutPdfEpub(group, title, output)
-            validateFixedLayoutPdfEpub(output, group.size)
+            writeEpubPart(null, prepared, title, output)
+            validateEpubArchive(output, prepared)
         }
         return outputs
     } catch (e: Exception) {
         outputs.forEach { it.delete() }
         throw e
     } finally {
-        extractedImages.forEach { it.delete() }
+        covers.forEach { it.delete() }
+        pages.forEach { it.delete() }
         source.delete()
     }
 }
