@@ -319,6 +319,7 @@ private fun ConverterScreen(resolver: ContentResolver, cacheDirectory: File) {
                                                 when (ext) {
                                                     "cbz" -> convertCbzToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
                                                     "cbr" -> convertCbrToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
+                                                    "pdf" -> convertPdfToEpubParts(it, titledName, cacheDirectory, maxPartSizeMb.toLong() * 1024L * 1024L)
                                                     else -> error("Formato não suportado: ${comic.originalName}")
                                                 }
                                             }
