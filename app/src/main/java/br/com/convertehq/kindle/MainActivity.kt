@@ -2,11 +2,15 @@ package br.com.convertehq.kindle
 
 import android.content.ContentResolver
 import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.net.Uri
 import com.github.junrar.Archive
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
+import com.tom_roush.pdfbox.pdmodel.graphics.PDXObject
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -590,7 +594,17 @@ private fun detectImageMediaType(file: File): String = when (file.extension.lowe
     else -> error("Formato de imagem não reconhecido.")
 }
 
-private data class ExtractedPdfPage(val number: Int, val text: String)
+private data class ExtractedPdfImage(
+    val file: File,
+    val path: String,
+    val isCover: Boolean = false
+)
+
+private data class ExtractedPdfPage(
+    val number: Int,
+    val text: String,
+    val images: List<ExtractedPdfImage> = emptyList()
+)
 
 private fun convertPdfToEpubParts(
     input: InputStream,
@@ -600,6 +614,7 @@ private fun convertPdfToEpubParts(
 ): List<File> {
     val source = File.createTempFile("hq-source-", ".pdf", tempDir)
     val outputs = mutableListOf<File>()
+    val extractedImages = mutableListOf<File>()
     try {
         FileOutputStream(source).use { target -> input.copyTo(target) }
         val extractedPages = mutableListOf<ExtractedPdfPage>()
@@ -609,31 +624,92 @@ private fun convertPdfToEpubParts(
             }
             require(document.numberOfPages > 0) { "O PDF não contém páginas." }
             for (pageIndex in 0 until document.numberOfPages) {
+                val page = document.getPage(pageIndex)
                 val stripper = PDFTextStripper().apply {
                     sortByPosition = true
                     startPage = pageIndex + 1
                     endPage = pageIndex + 1
                 }
-                val text = stripper.getText(document)
-                    .replace("\\u0000", "")
-                    .trim()
-                extractedPages.add(ExtractedPdfPage(pageIndex + 1, text))
+                val text = stripper.getText(document).replace("\\u0000", "").trim()
+                val pageImages = mutableListOf<ExtractedPdfImage>()
+
+                // A primeira página é preservada como capa visual completa.
+                // O restante do livro continua em texto selecionável.
+                if (pageIndex > 0) {
+                    val resources = page.resources
+                    resources?.xObjectNames?.forEach { name ->
+                        val xObject: PDXObject? = resources.getXObject(name)
+                        if (xObject is PDImageXObject) {
+                            val bitmap = xObject.image
+                            val imageFile = File.createTempFile("pdf-image-", ".jpg", tempDir)
+                            try {
+                                FileOutputStream(imageFile).use { out ->
+                                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
+                                        "Não foi possível extrair uma imagem da página ${pageIndex + 1}."
+                                    }
+                                }
+                                pageImages.add(
+                                    ExtractedPdfImage(
+                                        imageFile,
+                                        "images/page${pageIndex + 1}-image${pageImages.size + 1}.jpg"
+                                    )
+                                )
+                                extractedImages.add(imageFile)
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        }
+                    }
+                }
+                extractedPages.add(ExtractedPdfPage(pageIndex + 1, text, pageImages))
             }
         }
 
-        // Um PDF textual não deve cair para a conversão por imagens só porque
-        // contém páginas em branco, páginas de rosto ou páginas com pouco texto.
+        // Renderiza somente a primeira página para preservar a capa original.
+        // As páginas seguintes não são rasterizadas: texto e imagens são separados.
+        val coverFile = File.createTempFile("pdf-cover-", ".jpg", tempDir)
+        ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            PdfRenderer(descriptor).use { renderer ->
+                renderer.openPage(0).use { page ->
+                    val scale = minOf(
+                        2.0,
+                        kotlin.math.sqrt(12_000_000.0 / (page.width.toDouble() * page.height.toDouble()))
+                    ).coerceAtLeast(0.5)
+                    val bitmap = Bitmap.createBitmap(
+                        (page.width * scale).toInt().coerceAtLeast(1),
+                        (page.height * scale).toInt().coerceAtLeast(1),
+                        Bitmap.Config.ARGB_8888
+                    )
+                    try {
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        FileOutputStream(coverFile).use { out ->
+                            check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) {
+                                "Não foi possível preservar a capa do PDF."
+                            }
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            }
+        }
+        extractedImages.add(coverFile)
+        extractedPages[0] = extractedPages[0].copy(
+            images = listOf(ExtractedPdfImage(coverFile, "images/cover.jpg", isCover = true))
+        )
+
         val totalCharacters = extractedPages.sumOf { it.text.length }
         val minimumText = maxOf(200, extractedPages.size * 20)
         require(totalCharacters >= minimumText) {
-            "Este PDF não contém texto selecionável suficiente para uma conversão textual ($totalCharacters caracteres extraídos). Ele pode ser digitalizado como imagem. A conversão por OCR ainda não está disponível; nenhum EPUB de páginas-imagem foi criado."
+            "Este PDF não contém texto selecionável suficiente para uma conversão textual ($totalCharacters caracteres extraídos). Ele pode ser digitalizado como imagem. A conversão por OCR ainda não está disponível."
         }
 
         val groups = mutableListOf<MutableList<ExtractedPdfPage>>()
         var current = mutableListOf<ExtractedPdfPage>()
         var currentBytes = 0L
         extractedPages.forEach { page ->
-            val estimate = page.text.toByteArray(Charsets.UTF_8).size.toLong() + 512L
+            val estimate = page.text.toByteArray(Charsets.UTF_8).size.toLong() + 512L +
+                page.images.sumOf { it.file.length() }
             if (current.isNotEmpty() && currentBytes + estimate > maxPartBytes) {
                 groups.add(current)
                 current = mutableListOf()
@@ -658,6 +734,7 @@ private fun convertPdfToEpubParts(
         outputs.forEach { it.delete() }
         throw e
     } finally {
+        extractedImages.forEach { it.delete() }
         source.delete()
     }
 }
@@ -674,6 +751,11 @@ private fun writeReflowablePdfEpub(pages: List<ExtractedPdfPage>, title: String,
             }
             epub.putNextEntry(entry); epub.write(data); epub.closeEntry()
         }
+        fun addFile(path: String, file: File) {
+            epub.putNextEntry(ZipEntry(path))
+            file.inputStream().use { it.copyTo(epub) }
+            epub.closeEntry()
+        }
         add("mimetype", "application/epub+zip", true)
         add("META-INF/container.xml", """<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -684,21 +766,37 @@ h1{font-size:1.5em;margin:0 0 1em}
 .page{margin:0 0 2em;break-after:page}
 .page-label{font-size:.75em;color:#777;border-bottom:1px solid #bbb;padding-bottom:.4em}
 .content{white-space:pre-wrap;overflow-wrap:anywhere}
+figure{margin:1em 0;text-align:center}
+figure img{max-width:100%;height:auto;object-fit:contain}
+.cover img{width:100%;max-height:90vh}
 """.trimIndent())
         val manifest = StringBuilder("""<item id="css" href="styles/book.css" media-type="text/css"/>""")
         val spine = StringBuilder()
         val nav = StringBuilder()
+        var imageIndex = 0
         pages.forEachIndexed { index, page ->
             val id = index + 1
             manifest.append("""<item id="page$id" href="page$id.xhtml" media-type="application/xhtml+xml"/>""")
             spine.append("""<itemref idref="page$id"/>""")
             nav.append("""<li><a href="page$id.xhtml">Página ${page.number}</a></li>""")
+            val imageMarkup = StringBuilder()
+            page.images.forEach { image ->
+                imageIndex++
+                val itemId = "image$imageIndex"
+                val href = image.path.removePrefix("images/")
+                val coverProperty = if (image.isCover) """ properties="cover-image"""" else ""
+                manifest.append("""<item id="$itemId" href="$href" media-type="image/jpeg"$coverProperty/>""")
+                imageMarkup.append(
+                    """<figure class="${if (image.isCover) "cover" else "illustration"}"><img src="$href" alt="${if (image.isCover) "Capa original do documento" else "Imagem extraída do PDF"}"/></figure>"""
+                )
+            }
+            page.images.forEach { image -> addFile("OEBPS/${image.path}", image.file) }
             val safeText = xmlEscape(page.text)
             val body = safeText.split("\n").joinToString("<br/>")
             add("OEBPS/page$id.xhtml", """<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="pt-BR">
 <head><title>${xmlEscape(title)} - Página ${page.number}</title><link rel="stylesheet" type="text/css" href="styles/book.css"/></head>
-<body><section class="page"><h1>${xmlEscape(title)}</h1><div class="page-label">Página original ${page.number}</div><p class="content">$body</p></section></body></html>""")
+<body><section class="page">$imageMarkup<h1>${xmlEscape(title)}</h1><div class="page-label">Página original ${page.number}</div><p class="content">$body</p></section></body></html>""")
         }
         add("OEBPS/nav.xhtml", """<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
