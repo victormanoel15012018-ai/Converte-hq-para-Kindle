@@ -479,8 +479,15 @@ private fun createNumberedCover(source: File, partNumber: Int, totalParts: Int, 
     BitmapFactory.decodeFile(source.absolutePath, bounds)
     var sample = 1
     while ((bounds.outWidth / sample).toLong() * (bounds.outHeight / sample).toLong() > 16_000_000L) sample *= 2
-    val bitmap = BitmapFactory.decodeFile(source.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+    val decodedBitmap = BitmapFactory.decodeFile(source.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
         ?: error("Não foi possível preparar a capa original.")
+    // BitmapFactory returns an immutable bitmap by default; Canvas(Bitmap) needs a mutable one.
+    val bitmap = try {
+        decodedBitmap.copy(Bitmap.Config.ARGB_8888, true)
+            ?: error("Não foi possível criar uma cópia editável da capa.")
+    } finally {
+        decodedBitmap.recycle()
+    }
     val output = File.createTempFile("hq-numbered-cover-", ".jpg", tempDir)
     try {
         val canvas = Canvas(bitmap)
@@ -893,6 +900,8 @@ private fun prepareEpubForKindle(input: InputStream, originalName: String, tempD
     } catch (e: Exception) {
         output.delete()
         throw e
+    } finally {
+        bitmap.recycle()
     }
 }
 
