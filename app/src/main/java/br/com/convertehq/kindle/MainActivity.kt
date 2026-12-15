@@ -900,8 +900,6 @@ private fun prepareEpubForKindle(input: InputStream, originalName: String, tempD
     } catch (e: Exception) {
         output.delete()
         throw e
-    } finally {
-        bitmap.recycle()
     }
 }
 
